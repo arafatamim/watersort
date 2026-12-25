@@ -47,7 +47,7 @@ so they run on supported handhelds and desktops:
     # portable x86-64 desktop build (glibc <= 2.31)
     games/watersort/build.sh
 
-    # PortMaster-ready aarch64 build for the R36S and similar handhelds
+    # PortMaster-ready aarch64 + armhf build for the R36S and similar handhelds
     games/watersort_r36s/build.sh
 
     # WebGPU/WebAudio browser build (WASM)
@@ -57,9 +57,10 @@ The desktop script points clang and lld at a Debian 11 amd64 sysroot and writes
 `games/watersort/build/watersort-linux-x64/` and
 `watersort-linux-x64.tar.gz` (binary, `assets/`, license). The R36S script
 writes a PortMaster port folder and zip under `games/watersort_r36s/build/`,
-built against a Debian Buster arm64 sysroot (glibc <= 2.28), using SDL2 and
-OpenGL ES 3.0 instead of Vulkan. Both sysroots are downloaded automatically on
-the first build.
+with both aarch64 and 32-bit armhf binaries built against Debian Buster
+sysroots (glibc <= 2.28), using SDL2 and OpenGL ES 3.0 instead of Vulkan. Both
+sysroots are downloaded automatically on the first build; the armhf binary is
+compiled through WebAssembly and wasm2c because Blood has no 32-bit ARM target.
 
 The web script writes `games/watersort_web/build/web/` and
 `watersort-web.zip`. Serve it over HTTP (for example

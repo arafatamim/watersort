@@ -1,0 +1,17 @@
+Package {
+	name: "watersort_arm32"
+	caps: []
+	deps: [
+		Dep { name: "input" }
+		Dep { name: "audio_api" }
+		Dep { name: "audio_native", allow_ffi: true }
+		Dep { name: "watersort_kit" }
+		Dep { name: "watersort_sim" }
+	]
+	ffi: Ffi {
+		symbols: ["wsr_*", "ban_*"]
+		// The engine's shims are imports, supplied by the C host around the
+		// wasm2c output. Blood has no 32-bit ARM target.
+		common: Link { ld_flags: ["--allow-undefined"] }
+	}
+}

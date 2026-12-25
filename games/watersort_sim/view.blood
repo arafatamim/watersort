@@ -350,8 +350,12 @@ priv fn shelf(mut c: watersort_sim.Canvas, g: watersort_sim.Game, first: u64, en
 	let floor = start.y + watersort_sim.TUBE_HH + 12.0
 	for slot in first..end {
 		let x = watersort_sim.tube_center(g, slot).x
-		if g.board.height(slot) > 0 {
-			c.glow(at(x, floor + 8.0), 72.0, watersort_sim.fade(watersort_sim.liquid_color(g.board.cell(slot, 0)), 0.22))
+		let pool = g.tubes[slot].pool
+		if pool > 0.001 {
+			c.glow(
+				at(x, floor + 8.0), 72.0,
+				watersort_sim.fade(watersort_sim.liquid_color(g.board.cell(slot, 0)), 0.22 * pool),
+			)
 		}
 	}
 	c.box(watersort_sim.rect(left, floor + 6.0, right - left, 12.0), 6.0, SHADOW, SHADOW, 16.0)

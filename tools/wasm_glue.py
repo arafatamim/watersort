@@ -79,7 +79,7 @@ def main():
     if missing:
         sys.exit(f"wasm_glue: no declaration for {', '.join(missing)}")
 
-    for prefix in ("bgn", "ban", "wsa"):
+    for prefix in ("bgn", "ban", "wsa", "wsr"):
         lines = ["#include <stddef.h>", "#include <stdint.h>"]
         lines += [prototype(s, *declared[s]) for s in imports if s.startswith(prefix + "_")]
         (out / f"{prefix}_protos.h").write_text("\n".join(lines) + "\n")

@@ -63,7 +63,7 @@ tv=$out/tv
 BLOOD_CPU=-mno-simd128 "$blood" build watersort_tv --release --emit cdylib --target wasm32-unknown-unknown \
 	-o "$tv/tv.wasm"
 "$wabt/bin/wasm2c" "$tv/tv.wasm" -n tv -o "$tv/tv.c"
-python3 -I "$here/tools/wasm_glue.py" "$tv" "$tv/tv.h" \
+python3 -I "$root/tools/wasm_glue.py" "$tv" "$tv/tv.h" \
 	engine/pkg/gpu_native/gpu_native.blood engine/pkg/audio_native/audio_native.blood games/watersort_mobile/main.blood
 "$ndk"/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi30-clang \
 	-shared -fPIC -O2 -std=c11 -s -Wl,-z,max-page-size=16384 \

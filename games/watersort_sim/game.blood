@@ -65,6 +65,8 @@ pub struct watersort_sim.TubeFx {
 	pub slosh: f32 = 0.0
 	pub phase: f32 = 0.0
 	pub shake: f32 = 0.0
+	/// Opacity of the color pool on the shelf under this tube, eased for fades.
+	pub pool: f32 = 0.0
 	/// Seconds since the tube was completed; negative while it is not.
 	pub cork: f32 = -1.0
 }
@@ -914,8 +916,16 @@ priv fn update_tubes(mut g: watersort_sim.Game, dt: f32) {
 		let target: f32 = if selected { -34.0 } else if lit { -9.0 } else { 0.0 }
 		g.tubes[slot].lift.step(target, dt)
 		g.tubes[slot].slosh *= std.f32.max(1.0 - 3.2 * dt, 0.0)
-		g.tubes[slot].phase += 11.0 * dt
+		g.tubes[slot].phase += 2.0 * dt
 		g.tubes[slot].shake = std.f32.max(g.tubes[slot].shake - dt, 0.0)
+
+		let pouring = g.pouring && g.pour.from == slot
+		let intro = g.level_age - slot.to_f32() * 0.045
+		let landed = !g.save.motion || intro >= 0.42
+		let resting = g.tubes[slot].lift.value > -1.0
+		let pool_target: f32 = if g.board.height(slot) > 0 && !pouring && landed && resting { 1.0 } else { 0.0 }
+		g.tubes[slot].pool += (pool_target - g.tubes[slot].pool) * std.f32.min(dt * 9.0, 1.0)
+		if std.f32.abs(pool_target - g.tubes[slot].pool) < 0.002 { g.tubes[slot].pool = pool_target }
 
 		let filling = g.pouring && g.pour.to == slot
 		if !g.board.is_complete(slot) || filling {

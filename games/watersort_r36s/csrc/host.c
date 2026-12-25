@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <SDL2/SDL.h>
 #include <GLES3/gl3.h>
@@ -172,6 +173,66 @@ static void open_first_pad(void) {
     for (int i = 0; i < count && !pad; ++i) {
         if (SDL_IsGameController(i)) open_pad(i);
     }
+}
+
+/* Time and files for the wasm2c build of the 32-bit host. */
+uint64_t wsr_now(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+}
+
+static int host_path(char *path, size_t size, const uint8_t *name, size_t len) {
+    if (len == 0 || len >= size || memchr(name, '/', len)) return 0;
+    memcpy(path, name, len);
+    path[len] = 0;
+    return 1;
+}
+
+uint64_t wsr_file_size(const uint8_t *name, size_t len) {
+    char path[64];
+    FILE *file;
+    long size;
+    if (!host_path(path, sizeof path, name, len)) return 0u;
+    file = fopen(path, "rb");
+    if (!file) return 0u;
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return 0u;
+    }
+    size = ftell(file);
+    fclose(file);
+    return size > 0 ? (uint64_t)size : 0u;
+}
+
+uint64_t wsr_read(const uint8_t *name, size_t len, uint8_t *out, size_t out_len) {
+    char path[64];
+    FILE *file;
+    size_t got;
+    if (!host_path(path, sizeof path, name, len)) return 0u;
+    file = fopen(path, "rb");
+    if (!file) return 0u;
+    got = fread(out, 1, out_len, file);
+    fclose(file);
+    return (uint64_t)got;
+}
+
+/* Replaces the file in one step, so that a crash leaves the old one. */
+uint32_t wsr_write(const uint8_t *name, size_t len, const uint8_t *data, size_t data_len) {
+    char path[64], next[72];
+    FILE *file;
+    int whole;
+    if (!host_path(path, sizeof path, name, len)) return 0u;
+    snprintf(next, sizeof next, "%s.tmp", path);
+    file = fopen(next, "wb");
+    if (!file) return 0u;
+    whole = fwrite(data, 1, data_len, file) == data_len;
+    if (fclose(file) != 0 || !whole) return 0u;
+    return rename(next, path) == 0 ? 1u : 0u;
+}
+
+void wsr_log(const uint8_t *text, size_t len) {
+    fprintf(stderr, "%.*s\n", (int)len, (const char *)text);
 }
 
 uint32_t wsr_open(void) {
