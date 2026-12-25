@@ -13,7 +13,7 @@
     ],
     "desc": "A calm water sorting puzzle with 300 levels across Easy, Medium and Hard.",
     "desc_md": null,
-    "inst": "Ready to run.",
+    "inst": "Ready to run out of the box, no additional files needed.",
     "inst_md": null,
     "genres": [
       "puzzle"
@@ -29,6 +29,6 @@
       "aarch64",
       "armhf"
     ],
-    "min_glibc": ""
+    "min_glibc": "2.25"
   }
 }

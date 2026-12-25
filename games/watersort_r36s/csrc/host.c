@@ -159,18 +159,31 @@ static int make_resources(void) {
     return 1;
 }
 
+/* gptokeyb2's virtual pad hides the handheld's button layout differences. */
+static int virtual_pad(SDL_GameController *controller) {
+    const char *name = SDL_GameControllerName(controller);
+    return name && strcmp(name, "Microsoft X-Box 360 pad") == 0;
+}
+
 static void open_pad(int index) {
-    if (pad) return;
-    pad = SDL_GameControllerOpen(index);
+    SDL_GameController *next = SDL_GameControllerOpen(index);
+    if (!next) return;
     if (pad) {
-        const char *name = SDL_GameControllerName(pad);
-        fprintf(stderr, "watersort: gamepad %s\n", name ? name : "unknown");
+        /* Prefer the virtual pad when both it and the real one are visible. */
+        if (virtual_pad(pad) || !virtual_pad(next)) {
+            SDL_GameControllerClose(next);
+            return;
+        }
+        SDL_GameControllerClose(pad);
     }
+    pad = next;
+    const char *name = SDL_GameControllerName(pad);
+    fprintf(stderr, "watersort: gamepad %s\n", name ? name : "unknown");
 }
 
 static void open_first_pad(void) {
     int count = SDL_NumJoysticks();
-    for (int i = 0; i < count && !pad; ++i) {
+    for (int i = 0; i < count; ++i) {
         if (SDL_IsGameController(i)) open_pad(i);
     }
 }

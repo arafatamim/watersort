@@ -17,15 +17,13 @@ source $controlfolder/control.txt
 get_controls
 
 GAMEDIR=/$directory/ports/watersort
+BINARY=watersort.${DEVICE_ARCH}
+
 cd $GAMEDIR || exit 1
 
 > "$GAMEDIR/log.txt" && exec > >(tee "$GAMEDIR/log.txt") 2>&1
 
-export LD_LIBRARY_PATH="$GAMEDIR/libs.${DEVICE_ARCH}:$LD_LIBRARY_PATH"
-export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
-
-# The game needs full clock speeds to hold 60 frames a second. EmulationStation
-# leaves these writable for the ports it launches; put back what was set.
+# Full clocks keep the GLES renderer at 60 fps on RK3326 handhelds.
 saved=()
 for governor in /sys/class/devfreq/*.gpu/governor /sys/class/devfreq/dmc/governor \
 	/sys/devices/system/cpu/cpufreq/policy0/scaling_governor; do
@@ -34,17 +32,16 @@ for governor in /sys/class/devfreq/*.gpu/governor /sys/class/devfreq/dmc/governo
 		echo performance >"$governor"
 	fi
 done
-restore() {
-	for entry in "${saved[@]}"; do
-		echo "${entry#* }" >"${entry% *}"
-	done
-}
-trap restore EXIT
-trap 'exit 1' INT TERM HUP
 
-chmod +x "./watersort.${DEVICE_ARCH}"
-$GPTOKEYB2 "watersort.${DEVICE_ARCH}" &
-pm_platform_helper "$GAMEDIR/watersort.${DEVICE_ARCH}"
-./watersort.${DEVICE_ARCH}
+export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
+
+chmod +x "./$BINARY"
+$GPTOKEYB2 "$BINARY" -x &
+pm_platform_helper "$GAMEDIR/$BINARY"
+./$BINARY
+
+for entry in "${saved[@]}"; do
+	echo "${entry#* }" >"${entry% *}"
+done
 
 pm_finish

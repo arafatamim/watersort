@@ -202,6 +202,7 @@ PY
 cp games/watersort/assets/*.wav "$portdir/"
 BLOOD_CC="$root/tools/cc.sh" "$blood" run watersort.main --release \
 	-- --assets games/watersort/assets --bake-fonts "$portdir/fonts.bin"
+chmod 644 "$portdir/fonts.bin"
 
 echo "Building Water Sort for aarch64..."
 BLOOD_CC="$here/cc.sh" BLOOD_CPU=generic "$blood" build watersort_r36s.main --release \
@@ -264,7 +265,7 @@ cp "$here/Water Sort.sh" "$here/port.json" "$here/gameinfo.xml" "$here/README.md
 	"$here/screenshot.jpg" "$here/cover.png" "$pkg/"
 cp "$root/LICENSE" "$portdir/licenses/LICENSE.watersort.txt"
 cp "$here/../watersort/assets/fonts/OFL.txt" "$portdir/licenses/LICENSE.fredoka.txt"
-cp "$here/../watersort/assets/CREDITS.md" "$portdir/licenses/CREDITS.assets.md"
+cp "$here/licenses/LICENSE.sounds.txt" "$portdir/licenses/LICENSE.sounds.txt"
 chmod 755 "$portdir/watersort.aarch64" "$portdir/watersort.armhf"
 
 # Copyable tree and release zip layout: launch script at the root, game folder
