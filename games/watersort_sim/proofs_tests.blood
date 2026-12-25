@@ -1,4 +1,4 @@
-/// Machine-checked proofs for the Easy and Medium levels, written against pkg/verify.
+/// Machine-checked proofs for the Easy, Medium and Hard levels, written against pkg/verify.
 ///
 /// Easy:
 /// 1. `PuzzleModel` models every legal pour over all 100 Easy boards and checks
@@ -12,6 +12,11 @@
 ///    the next move of that level's stored shortest solution, checks colour
 ///    conservation, and proves with no fairness that every Medium run solves.
 ///    Every offered move is a legal pour, so all hundred levels are winnable.
+///
+/// Hard:
+/// 4. `HardModel` does the same for the hundred nine-tube, seven-colour boards
+///    (slots 0..4 in `lo`, 5..8 in `hi`), checking colour conservation and that
+///    every Hard run solves with no fairness assumptions.
 namespace watersort_sim;
 
 // Each tube is 12 bits: four 3-bit cells (0 empty, 1..5 colours) bottom-to-top.
@@ -35,6 +40,14 @@ pub struct MediumState {
     pub hi: u64
 }
 
+/// A Hard level and its nine packed tubes: slots 0..4 in `lo`, 5..8 in `hi`.
+@derive(Eq, Ord, Hash, Copy)
+pub struct HardState {
+    pub level: u8,
+    pub lo: u64,
+    pub hi: u64
+}
+
 /// A pour request; `actions` only offers legal pairs.
 @derive(Eq, Ord, Hash, Copy)
 pub struct Move {
@@ -53,6 +66,9 @@ pub struct PolicyModel {}
 
 @derive(Copy)
 pub struct MediumModel {}
+
+@derive(Copy)
+pub struct HardModel {}
 
 priv fn pack_tubes(cells: [u8; 20]) -> u64 {
     let tubes: u64 = 0
@@ -487,6 +503,194 @@ impl verify.Temporal<MediumState, Move, Pred, u8> for MediumModel {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Hard: nine tubes, seven colours, a hundred levels. Tube slots 0..4 live in
+// `lo` (60 bits), slots 5..8 in `hi` (48 bits); each tube is four 3-bit cells.
+// ---------------------------------------------------------------------------
+
+priv fn hard_get(lo: u64, hi: u64, slot: u64) -> u64 {
+    if slot < 5 {
+        (lo >> (slot * TUBE_BITS)) & TUBE_MASK
+    } else {
+        (hi >> ((slot - 5) * TUBE_BITS)) & TUBE_MASK
+    }
+}
+
+priv fn hard_put(lo: u64, hi: u64, slot: u64, tube: u64) -> (u64, u64) {
+    let next_lo = lo
+    let next_hi = hi
+    let field = tube & TUBE_FIELD
+    if slot < 5 {
+        let shift = slot * TUBE_BITS
+        next_lo = (lo & ~(TUBE_FIELD << shift)) | (field << shift)
+    } else {
+        let shift = (slot - 5) * TUBE_BITS
+        next_hi = (hi & ~(TUBE_FIELD << shift)) | (field << shift)
+    }
+    (next_lo, next_hi)
+}
+
+priv fn hard_pack(cells: [u8; 36]) -> (u64, u64) {
+    let lo: u64 = 0
+    let hi: u64 = 0
+    for slot in 0..HARD_TUBES {
+        let tube: u64 = 0
+        for k in 0..CAPACITY {
+            let color = cells[slot * CAPACITY + k].to_u64()
+            tube |= color << (k * 3)
+        }
+        let (next_lo, next_hi) = hard_put(lo, hi, slot, tube)
+        lo = next_lo
+        hi = next_hi
+    }
+    (lo, hi)
+}
+
+priv fn hard_is_solved(lo: u64, hi: u64) -> bool {
+    let filled: u64 = 0
+    for slot in 0..HARD_TUBES {
+        let tube = hard_get(lo, hi, slot)
+        if tube_height(tube) == 0 { continue }
+        filled += 1
+        if !tube_complete(tube) { return false }
+    }
+    filled > 0
+}
+
+priv fn hard_amount(lo: u64, hi: u64, from: u64, to: u64) -> u64 {
+    if from == to || from >= HARD_TUBES || to >= HARD_TUBES { return 0 }
+    let src = hard_get(lo, hi, from)
+    let dst = hard_get(lo, hi, to)
+    let hf = tube_height(src)
+    let ht = tube_height(dst)
+    if hf == 0 || ht >= CAPACITY { return 0 }
+    let color = tube_top(src)
+    if ht > 0 && tube_top(dst) != color { return 0 }
+    let run: u64 = 1
+    let j = hf - 1
+    while j > 0 {
+        if tube_cell(src, j - 1) != color { break }
+        run += 1
+        j -= 1
+    }
+    std.num.min(run, CAPACITY - ht)
+}
+
+priv fn hard_pour(level: u64, lo: u64, hi: u64, from: u64, to: u64) -> Option<HardState> {
+    let amount = hard_amount(lo, hi, from, to)
+    if amount == 0 { return Option.None }
+    let src = hard_get(lo, hi, from)
+    let dst = hard_get(lo, hi, to)
+    let hf = tube_height(src)
+    let ht = tube_height(dst)
+    let color = tube_top(src)
+    let left = hf - amount
+    let low_mask: u64 = if left == 0 { 0 } else { (1u64 << (left * 3)) - 1 }
+    let next_src = src & low_mask
+    let dst_bits: u64 = dst
+    for i in 0..amount { dst_bits |= color << ((ht + i) * 3) }
+    let (lo1, hi1) = hard_put(lo, hi, from, next_src)
+    let (lo2, hi2) = hard_put(lo1, hi1, to, dst_bits)
+    Option.Some(HardState { level: level.to_u8(), lo: lo2, hi: hi2 })
+}
+
+/// Every Hard state keeps four units of each of its seven colours.
+priv fn hard_colors_conserved(lo: u64, hi: u64) -> bool {
+    let counts: [u64; 8] = [0; 8]
+    for slot in 0..HARD_TUBES {
+        let tube = hard_get(lo, hi, slot)
+        for k in 0..tube_height(tube) { counts[tube_cell(tube, k)] += 1 }
+    }
+    counts[0] == 0
+        && counts[1] == 4 && counts[2] == 4 && counts[3] == 4 && counts[4] == 4
+        && counts[5] == 4 && counts[6] == 4 && counts[7] == 4
+}
+
+/// Start offset of a Hard level's stored solution in HARD_SOLUTION_MOVES.
+priv fn hard_moves_start(level: u64) -> u64 {
+    let offset: u64 = 0
+    for i in 0..level { offset += HARD_SOLUTION_LENGTHS[i].to_u64() }
+    offset
+}
+
+/// Offer exactly the next stored-solution move for a Hard state.
+/// Moves are packed as from * 9 + to. Off-path states offer no action.
+priv fn hard_policy_move(s: HardState) -> Option<Move> {
+    let level = s.level.to_u64()
+    if level >= HARD_LEVEL_COUNT { return Option.None }
+    let start = hard_moves_start(level)
+    let count = HARD_SOLUTION_LENGTHS[level].to_u64()
+    let (root_lo, root_hi) = hard_pack(hard_level_cells(level))
+    let lo = root_lo
+    let hi = root_hi
+    for i in 0..count {
+        if lo == s.lo && hi == s.hi {
+            let packed = HARD_SOLUTION_MOVES[start + i].to_u64()
+            return Option.Some(Move {
+                from: (packed / 9).to_u8(), to: (packed % 9).to_u8()
+            })
+        }
+        let packed = HARD_SOLUTION_MOVES[start + i].to_u64()
+        if hard_pour(level, lo, hi, packed / 9, packed % 9) is .Some(next) {
+            lo = next.lo
+            hi = next.hi
+        } else {
+            return Option.None
+        }
+    }
+    Option.None
+}
+
+priv fn hard_push_roots(mut out: Vec<HardState>) {
+    for level in 0..HARD_LEVEL_COUNT {
+        let (lo, hi) = hard_pack(hard_level_cells(level))
+        out.push(HardState { level: level.to_u8(), lo, hi })
+    }
+}
+
+priv fn hard_audit(s: HardState, mut broken: Vec<verify.FailureId>) {
+    if s.level.to_u64() >= HARD_LEVEL_COUNT {
+        broken.push(verify.FailureId.invariant("hard_level", verify.FailureKind.Custom("level out of range")))
+    }
+    if !hard_colors_conserved(s.lo, s.hi) {
+        broken.push(verify.FailureId.invariant("hard_water", verify.FailureKind.Custom("colour count changed")))
+    }
+}
+
+impl verify.Named<Move> for HardModel {
+    fn action_name(_m: Self, a: Move) -> str { move_name(a) }
+}
+
+/// Exactly one stored-solution move in every unsolved Hard state.
+impl verify.Model<HardState, Move> for HardModel {
+    fn init(_m: Self, mut out: Vec<HardState>) { hard_push_roots(mut out) }
+
+    fn actions(_m: Self, s: HardState, mut out: Vec<Move>) {
+        if hard_is_solved(s.lo, s.hi) { return }
+        if hard_policy_move(s) is .Some(m) { out.push(m) }
+    }
+
+    fn step(_m: Self, s: HardState, a: Move) -> Option<HardState> {
+        if hard_is_solved(s.lo, s.hi) { return Option.None }
+        if a.from >= 9u8 || a.to >= 9u8 { return Option.None }
+        hard_pour(s.level.to_u64(), s.lo, s.hi, a.from.to_u64(), a.to.to_u64())
+    }
+
+    fn check(_m: Self, s: HardState, mut broken: Vec<verify.FailureId>) {
+        hard_audit(s, mut broken)
+    }
+}
+
+impl verify.Temporal<HardState, Move, Pred, u8> for HardModel {
+    fn holds(_m: Self, p: Pred, s: HardState) -> bool {
+        match p { Pred.Solved => hard_is_solved(s.lo, s.hi) }
+    }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut _fair: Vec<verify.Fairness<u8>>) {
+        props.push(verify.Property.Eventually { pred: Pred.Solved })
+    }
+}
+
 test "model check proves all legal pours keep the hundred easy boards well formed" {
     let spec = verify.spec<PuzzleModel, PuzzleState, Move>(PuzzleModel {})
     let found = spec.try_explore(.{ name: "watersort_legal" })
@@ -574,6 +778,42 @@ test "model check proves all hundred seven-tube medium levels are winnable" {
         assert edges == 1562u64
         assert depth == 18u32
         assert sccs == 1562u64
+        assert fair == 0u64
+    } else {
+        live.assert_proved()
+    }
+}
+
+test "model check proves all hundred nine-tube hard levels are winnable" {
+    let spec = verify.spec<HardModel, HardState, Move>(HardModel {})
+    let found = spec.try_explore(.{ name: "watersort_hard" })
+
+    let total_states: u64 = 0
+    let total_edges: u64 = 0
+    if found.verdict is verify.Proof.Proved {
+        stats: verify.ProofStats.Graph { states, edges, depth, folded, .. }
+    } {
+        assert folded == 0u64
+        assert depth == 24u32
+        total_states = states
+        total_edges = edges
+    } else {
+        found.verdict.assert_proved()
+    }
+    // A hundred disjoint stored-solution chains: 2162 moves + 100 solved terminals.
+    assert total_states == 2262u64
+    assert total_edges == 2162u64
+
+    let live: verify.Proof<Move> = spec.try_liveness(
+        found.space.clone(), .{ name: "watersort_hard" }
+    )
+    if live is verify.Proof.Proved {
+        stats: verify.ProofStats.Graph { states, edges, depth, sccs, fair, .. }
+    } {
+        assert states == 2262u64
+        assert edges == 2162u64
+        assert depth == 24u32
+        assert sccs == 2162u64
         assert fair == 0u64
     } else {
         live.assert_proved()

@@ -7,6 +7,7 @@ pub struct watersort_sim.Save {
 	/// Best star count per level; zero means unsolved.
 	pub easy: [u8; 100] = [0; 100]
 	pub medium: [u8; 100] = [0; 100]
+	pub hard: [u8; 100] = [0; 100]
 	pub music: bool = true
 	pub sound: bool = true
 	/// Off reduces movement: no drifting bubbles, drops, shakes or confetti.
@@ -14,13 +15,25 @@ pub struct watersort_sim.Save {
 }
 
 pub fn watersort_sim.Save.stars(s: watersort_sim.Save, difficulty: watersort_sim.Difficulty, level: u64) -> u8 {
-	if difficulty == .Medium { s.medium[level] } else { s.easy[level] }
+	if difficulty == .Hard {
+		s.hard[level]
+	} else if difficulty == .Medium {
+		s.medium[level]
+	} else {
+		s.easy[level]
+	}
 }
 
 /// Keeps the best result.
 pub fn watersort_sim.Save.record(mut s: watersort_sim.Save, difficulty: watersort_sim.Difficulty, level: u64, stars: u8) {
 	if stars <= s.stars(difficulty, level) { return }
-	if difficulty == .Medium { s.medium[level] = stars } else { s.easy[level] = stars }
+	if difficulty == .Hard {
+		s.hard[level] = stars
+	} else if difficulty == .Medium {
+		s.medium[level] = stars
+	} else {
+		s.easy[level] = stars
+	}
 }
 
 pub fn watersort_sim.Save.solved(s: watersort_sim.Save, difficulty: watersort_sim.Difficulty) -> u64 {
@@ -48,12 +61,20 @@ pub fn watersort_sim.Save.encode(s: watersort_sim.Save) -> str {
 	for i in 0..100u64 { easy = "$easy${s.easy[i]}" }
 	let medium = ""
 	for i in 0..100u64 { medium = "$medium${s.medium[i]}" }
-	"music ${flag(s.music)}\nsound ${flag(s.sound)}\nmotion ${flag(s.motion)}\neasy $easy\nmedium $medium\n"
+	let hard = ""
+	for i in 0..100u64 { hard = "$hard${s.hard[i]}" }
+	"music ${flag(s.music)}\nsound ${flag(s.sound)}\nmotion ${flag(s.motion)}\neasy $easy\nmedium $medium\nhard $hard\n"
 }
 
 /// Unknown or damaged lines are ignored, leaving the defaults.
 pub fn watersort_sim.Save.decode(text: str) -> watersort_sim.Save {
 	let s = watersort_sim.Save {}
+	// Saves from before Hard existed used "hard" for what is now Medium.
+	let has_medium = false
+	for line in std.text.split(text, "\n") {
+		let parts = std.text.split(line, " ")
+		if parts.len() == 2 && parts[0] == "medium" { has_medium = true }
+	}
 	for line in std.text.split(text, "\n") {
 		let parts = std.text.split(line, " ")
 		if parts.len() != 2 { continue }
@@ -65,15 +86,23 @@ pub fn watersort_sim.Save.decode(text: str) -> watersort_sim.Save {
 			s.sound = value != "0"
 		} else if key == "motion" {
 			s.motion = value != "0"
-		// "hard" is what Medium was called in older saves.
 		} else if key == "easy" || key == "medium" || key == "hard" {
 			let i: u64 = 0
 			for ch in value.chars() {
 				// ASCII '0' to '3'.
 				if ch >= 48 && ch <= 51 {
 					let stars = (ch - 48).to_u8()
-					if key == "easy" && i < 100 { s.easy[i] = stars }
-					if key != "easy" && i < 100 { s.medium[i] = stars }
+					if i < 100 {
+						if key == "easy" {
+							s.easy[i] = stars
+						} else if key == "medium" {
+							s.medium[i] = stars
+						} else if has_medium {
+							s.hard[i] = stars
+						} else {
+							s.medium[i] = stars
+						}
+					}
 				}
 				i += 1
 			}

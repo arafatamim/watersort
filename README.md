@@ -1,8 +1,8 @@
 # Water Sort
 
 A water sorting puzzle written in [Blood](https://github.com/anomalyco/blood),
-with 100 Easy and 100 Medium levels. It runs on Linux, Android phones and TVs, and
-the R36S handheld.
+with 100 Easy, 100 Medium and 100 Hard levels. It runs on Linux, Android phones
+and TVs, and the R36S handheld.
 
 ![Title screen](docs/title.png)
 
@@ -57,8 +57,9 @@ Options:
   `~/.local/share/watersort-bloody/save.txt`.
 - `--frames N` quits after N frames and prints the count and GPU errors.
 - `--shot out.png` renders one screen without a window. Add `--scene` with
-  `title`, `levels`, `levels-medium`, `settings`, `select`, `pour`, `pour-left`,
-  `medium`, `pause` or `won`, and `--at TICKS` to pick a moment (120 per second).
+  `title`, `levels`, `levels-medium`, `levels-hard`, `settings`, `select`, `pour`,
+  `pour-left`, `medium`, `hard`, `pause` or `won`, and `--at TICKS` to pick a
+  moment (120 per second).
   `--portrait` renders it as a phone does, and `--handheld` as the R36S does.
 
 ## Controls

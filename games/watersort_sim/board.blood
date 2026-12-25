@@ -6,8 +6,10 @@ namespace watersort_sim;
 pub const watersort_sim.CAPACITY: u64 = 4
 pub const watersort_sim.EASY_TUBES: u64 = 5
 pub const watersort_sim.MEDIUM_TUBES: u64 = 7
+pub const watersort_sim.HARD_TUBES: u64 = 9
 
-/// Colour ids: 0 empty, 1 red, 2 yellow, 3 blue, 4 green, 5 purple.
+/// Colour ids: 0 empty, 1 red, 2 yellow, 3 blue, 4 green, 5 purple, 6 orange,
+/// 7 pink.
 @derive(Copy, ecs.CanonicalEq, std.Show, std.Json, bind.Pack)
 pub struct watersort_sim.Tube {
 	/// Bottom to top.
@@ -44,7 +46,7 @@ pub struct watersort_sim.Board {
 }
 
 /// Builds a board from bottom-to-top cells, four per tube.
-pub fn watersort_sim.Board.from_cells(cells: [u8; 28], count: u64) -> watersort_sim.Board {
+pub fn watersort_sim.Board.from_cells(cells: [u8; 36], count: u64) -> watersort_sim.Board {
 	let board = watersort_sim.Board {
 		entities: ecs.Entities.new(),
 		tubes: ecs.Dense.new<watersort_sim.Tube>(),

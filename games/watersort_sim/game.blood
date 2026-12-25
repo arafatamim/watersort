@@ -43,6 +43,8 @@ pub const watersort_sim.MOUSE: u8 = 1
 pub const watersort_sim.POUR_TRAVEL: f32 = 0.24
 pub const watersort_sim.SHAKE_TIME: f32 = 0.3
 pub const watersort_sim.WIN_LOCK: f32 = 0.5
+/// Seconds the mode slider knob takes to finish its pop animation.
+pub const watersort_sim.SLIDER_BUMP: f32 = 0.28
 priv const REPEAT_DELAY: f32 = 0.32
 priv const REPEAT_RATE: f32 = 0.11
 priv const STICK_ON: f32 = 0.5
@@ -106,6 +108,11 @@ pub struct watersort_sim.Game {
 	/// Which page of `levels_tab` the level grid shows.
 	pub levels_page: u64
 	pub medium_cleared: bool
+	pub hard_cleared: bool
+	/// Eased position of the title screen's mode slider knob, 0 to 1.
+	pub slider_pos: f32
+	/// Seconds left in the knob's pop animation after the mode changes.
+	pub slider_bump: f32
 	pub level: u64
 	pub board: watersort_sim.Board
 	/// The tube under the keyboard or gamepad cursor.
@@ -131,7 +138,7 @@ pub struct watersort_sim.Game {
 	/// The widget a finger or the mouse went down on. Lifting over it activates it.
 	pub armed: Option<watersort_sim.Widget>
 	pub settings_return: watersort_sim.Mode
-	pub tubes: [watersort_sim.TubeFx; 7]
+	pub tubes: [watersort_sim.TubeFx; 9]
 	/// Seconds since the current screen appeared.
 	pub mode_age: f32
 	/// Seconds since the current board appeared.
@@ -167,6 +174,9 @@ pub fn watersort_sim.new_game() -> watersort_sim.Game {
 		levels_tab: .Easy,
 		levels_page: 0,
 		medium_cleared: false,
+		hard_cleared: false,
+		slider_pos: watersort_sim.slider_knob(watersort_sim.Difficulty.Easy),
+		slider_bump: 0.0,
 		level: 0,
 		pour_before: board.clone(),
 		board: move board,
@@ -176,7 +186,7 @@ pub fn watersort_sim.new_game() -> watersort_sim.Game {
 		pouring: false,
 		pour: watersort_sim.Pour {},
 		queued: [],
-		focus: .Card { difficulty: .Easy },
+		focus: .ModeSlider,
 		keys: false,
 		handheld: false,
 		hover: .None,
@@ -185,7 +195,7 @@ pub fn watersort_sim.new_game() -> watersort_sim.Game {
 		press_age: 1.0,
 		armed: .None,
 		settings_return: .Menu,
-		tubes: [watersort_sim.TubeFx {}; 7],
+		tubes: [watersort_sim.TubeFx {}; 9],
 		mode_age: 0.0,
 		level_age: 0.0,
 		age: 0.0,
@@ -240,16 +250,25 @@ pub fn watersort_sim.new_game_at(difficulty: watersort_sim.Difficulty, level: u6
 	g
 }
 
-priv fn easy_cells(level: u64) -> [u8; 28] {
-	let cells: [u8; 28] = [0; 28]
+priv fn easy_cells(level: u64) -> [u8; 36] {
+	let cells: [u8; 36] = [0; 36]
 	let src = level_cells(level)
 	for i in 0..20u64 { cells[i] = src[i] }
 	cells
 }
 
+priv fn medium_cells(level: u64) -> [u8; 36] {
+	let cells: [u8; 36] = [0; 36]
+	let src = medium_level_cells(level)
+	for i in 0..28u64 { cells[i] = src[i] }
+	cells
+}
+
 /// Pours in the shortest solution of the current level.
 pub fn watersort_sim.Game.par(g: watersort_sim.Game) -> u64 {
-	if g.difficulty == .Medium {
+	if g.difficulty == .Hard {
+		HARD_SOLUTION_LENGTHS[g.level].to_u64()
+	} else if g.difficulty == .Medium {
 		MEDIUM_SOLUTION_LENGTHS[g.level].to_u64()
 	} else {
 		SOLUTION_LENGTHS[g.level].to_u64()
@@ -270,8 +289,10 @@ pub fn watersort_sim.Game.glow(g: watersort_sim.Game, widget: watersort_sim.Widg
 }
 
 priv fn reset_level(mut g: watersort_sim.Game) {
-	g.board = if g.difficulty == .Medium {
-		watersort_sim.Board.from_cells(medium_level_cells(g.level), watersort_sim.MEDIUM_TUBES)
+	g.board = if g.difficulty == .Hard {
+		watersort_sim.Board.from_cells(hard_level_cells(g.level), watersort_sim.HARD_TUBES)
+	} else if g.difficulty == .Medium {
+		watersort_sim.Board.from_cells(medium_cells(g.level), watersort_sim.MEDIUM_TUBES)
 	} else {
 		watersort_sim.Board.from_cells(easy_cells(g.level), watersort_sim.EASY_TUBES)
 	}
@@ -282,7 +303,7 @@ priv fn reset_level(mut g: watersort_sim.Game) {
 	g.queued.clear()
 	g.pouring = false
 	g.pour = watersort_sim.Pour {}
-	g.tubes = [watersort_sim.TubeFx {}; 7]
+	g.tubes = [watersort_sim.TubeFx {}; 9]
 	g.level_age = 0.0
 	g.particles.live.clear()
 	set_mode(mut g, .Playing)
@@ -297,7 +318,7 @@ priv fn set_mode(mut g: watersort_sim.Game, mode: watersort_sim.Mode) {
 	g.armed = .None
 	g.glows.clear()
 	match mode {
-		.Menu => { g.focus = .Card { difficulty: g.difficulty } }
+		.Menu => { g.focus = .ModeSlider }
 		.Levels => {
 			let next = g.save.next_level(g.levels_tab)
 			g.levels_page = next / watersort_sim.PAGE_SIZE
@@ -408,9 +429,10 @@ priv fn start_level(mut g: watersort_sim.Game, difficulty: watersort_sim.Difficu
 	effect(mut g, .Resume, if difficulty == .Easy { -0.22 } else { 0.22 })
 }
 
-/// Easy loops from level 100 to 1. Medium returns to the menu after its last level.
+/// Easy loops from level 100 to 1. Medium and Hard return to the menu after
+/// their last level.
 priv fn next_level(mut g: watersort_sim.Game) {
-	if g.difficulty == .Medium && g.level + 1 >= MEDIUM_LEVEL_COUNT {
+	if g.difficulty != .Easy && g.level + 1 >= watersort_sim.level_count(g.difficulty) {
 		enter_menu(mut g)
 		return
 	}
@@ -459,7 +481,8 @@ priv fn activate(mut g: watersort_sim.Game, widget: watersort_sim.Widget) {
 	g.press = .Some(widget)
 	g.press_age = 0.0
 	match widget {
-		.Card { difficulty } => {
+		.ModeSlider => {
+			let difficulty = g.difficulty
 			let level = g.save.next_level(difficulty)
 			start_level(mut g, difficulty, level)
 		}
@@ -544,13 +567,65 @@ priv fn repeated(mut g: watersort_sim.Game, dir: u64, dt: f32) -> u64 {
 	dir
 }
 
+priv fn set_difficulty(mut g: watersort_sim.Game, difficulty: watersort_sim.Difficulty) {
+	if difficulty == g.difficulty { return }
+	g.difficulty = difficulty
+	g.slider_bump = watersort_sim.SLIDER_BUMP
+	effect(mut g, .Select { color: 2 })
+}
+
+/// Eases the slider knob toward the current mode, or snaps when motion is off.
+priv fn animate_slider(mut g: watersort_sim.Game, dt: f32) {
+	let target = watersort_sim.slider_knob(g.difficulty)
+	if !g.save.motion {
+		g.slider_pos = target
+		g.slider_bump = 0.0
+		return
+	}
+	let k = std.f32.min(dt * 18.0, 1.0)
+	g.slider_pos += (target - g.slider_pos) * k
+	if g.slider_bump > 0.0 {
+		g.slider_bump = std.f32.max(g.slider_bump - dt, 0.0)
+	}
+}
+
+/// Moves the mode slider one stop left or right, wrapping around.
+priv fn cycle_difficulty(mut g: watersort_sim.Game, forward: bool) {
+	if forward {
+		if g.difficulty == .Easy {
+			set_difficulty(mut g, watersort_sim.Difficulty.Medium)
+		} else if g.difficulty == .Medium {
+			set_difficulty(mut g, watersort_sim.Difficulty.Hard)
+		} else {
+			set_difficulty(mut g, watersort_sim.Difficulty.Easy)
+		}
+	} else {
+		if g.difficulty == .Easy {
+			set_difficulty(mut g, watersort_sim.Difficulty.Hard)
+		} else if g.difficulty == .Medium {
+			set_difficulty(mut g, watersort_sim.Difficulty.Easy)
+		} else {
+			set_difficulty(mut g, watersort_sim.Difficulty.Medium)
+		}
+	}
+}
+
+/// Picks the slider stop under a pointer at `x`.
+priv fn pick_difficulty(mut g: watersort_sim.Game, x: f32) {
+	let .Some(r) = watersort_sim.rect_of(g, .ModeSlider) else { return }
+	set_difficulty(mut g, watersort_sim.slider_difficulty(x, r))
+}
+
 priv fn move_focus(mut g: watersort_sim.Game, dir: u64) {
+	if g.focus == .ModeSlider && (dir == 1 || dir == 2) {
+		cycle_difficulty(mut g, dir == 2)
+		return
+	}
 	let dx: f32 = if dir == 1 { -1.0 } else if dir == 2 { 1.0 } else { 0.0 }
 	let dy: f32 = if dir == 3 { -1.0 } else if dir == 4 { 1.0 } else { 0.0 }
 	let next = watersort_sim.neighbour(watersort_sim.buttons(g), g.focus, dx, dy)
 	if next == g.focus { return }
 	g.focus = next
-	if next is .Card { difficulty } { g.difficulty = difficulty }
 	effect(mut g, .Deselect)
 }
 
@@ -567,8 +642,10 @@ priv fn tapped(mut g: watersort_sim.Game, at: spatial.Vec2) -> Option<watersort_
 priv fn pointer_up(mut g: watersort_sim.Game, at: spatial.Vec2) {
 	if tapped(mut g, at) is .Some(widget) {
 		g.focus = widget
-		if widget is .Card { difficulty } { g.difficulty = difficulty }
-		if g.mode != .Won || g.mode_age > watersort_sim.WIN_LOCK { activate(mut g, widget) }
+		if g.mode != .Won || g.mode_age > watersort_sim.WIN_LOCK {
+			if widget == .ModeSlider { pick_difficulty(mut g, at.x) }
+			activate(mut g, widget)
+		}
 	}
 }
 
@@ -598,8 +675,17 @@ priv fn menu_input(mut g: watersort_sim.Game, pressed: u64, dir: u64, released: 
 				return
 			}
 			if either(pressed, watersort_sim.PAD_LB, watersort_sim.PAD_RB) {
-				g.levels_tab = if g.levels_tab == .Easy { .Medium } else { .Easy }
-				g.focus = .Cell { index: g.save.next_level(g.levels_tab) }
+				let forward = bit(pressed, watersort_sim.PAD_RB)
+				if g.levels_tab == .Easy {
+					g.levels_tab = if forward { .Medium } else { .Hard }
+				} else if g.levels_tab == .Medium {
+					g.levels_tab = if forward { .Hard } else { .Easy }
+				} else {
+					g.levels_tab = if forward { .Easy } else { .Medium }
+				}
+				let next = g.save.next_level(g.levels_tab)
+				g.levels_page = next / watersort_sim.PAGE_SIZE
+				g.focus = .Cell { index: next }
 				effect(mut g, .Select { color: 2 })
 				return
 			}
@@ -760,6 +846,7 @@ priv fn enter_won(mut g: watersort_sim.Game) {
 	g.save.record(g.difficulty, g.level, stars)
 	g.dirty = true
 	if g.difficulty == .Medium && g.level + 1 == MEDIUM_LEVEL_COUNT { g.medium_cleared = true }
+	if g.difficulty == .Hard && g.level + 1 == HARD_LEVEL_COUNT { g.hard_cleared = true }
 	if g.save.motion {
 		// Two cannons from the bottom corners, aimed higher on a narrow screen.
 		let size = watersort_sim.design_size(g.tall)
@@ -893,12 +980,15 @@ pub fn watersort_sim.step(mut g: watersort_sim.Game, frame: input.InputFrame, dt
 		if g.hover is .Some(widget) {
 			if g.mode != .Playing {
 				g.focus = widget
-				if widget is .Card { difficulty } { g.difficulty = difficulty }
 			}
 		}
 	}
 
 	if clicked { g.armed = watersort_sim.widget_at(g, at) }
+	// Dragging the mode slider picks the stop under the pointer immediately.
+	if is_down && g.mode == .Menu && g.armed == .Some(watersort_sim.Widget.ModeSlider) {
+		pick_difficulty(mut g, at.x)
+	}
 
 	g.time += dt
 	g.mode_age += dt
@@ -920,4 +1010,5 @@ pub fn watersort_sim.step(mut g: watersort_sim.Game, frame: input.InputFrame, dt
 		update_tubes(mut g, dt)
 	}
 	update_glows(mut g, dt)
+	animate_slider(mut g, dt)
 }

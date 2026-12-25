@@ -199,9 +199,12 @@ priv fn key(mut g: watersort_sim.Game, action: u64) {
 /// A game posed for one screenshot, with some sample progress.
 priv fn scene_game(name: str, at: u64, tall: bool) -> watersort_sim.Game {
 	let idle = input.InputFrame.empty(0)
-	let g = if name == "medium" {
+	let g = if name == "hard" {
+		watersort_sim.new_game_at(.Hard, 2)
+	} else if name == "medium" {
 		watersort_sim.new_game_at(.Medium, 2)
-	} else if name == "title" || name == "levels" || name == "levels-medium" || name == "settings" {
+	} else if name == "title" || name == "levels" || name == "levels-medium"
+		|| name == "levels-hard" || name == "settings" {
 		watersort_sim.new_game()
 	} else {
 		watersort_sim.new_game_at(.Easy, 4)
@@ -210,16 +213,18 @@ priv fn scene_game(name: str, at: u64, tall: bool) -> watersort_sim.Game {
 	let sample: [u8; 7] = [3, 3, 2, 3, 0, 1, 3]
 	for i in 0..7u64 { g.save.easy[i] = sample[i] }
 	g.save.medium[0] = 2
+	g.save.hard[0] = 2
 	ticks(mut g, idle, 110)
 
-	if name == "levels" || name == "levels-medium" {
+	if name == "levels" || name == "levels-medium" || name == "levels-hard" {
 		click(mut g, .LevelSelect)
 		if name == "levels-medium" { click(mut g, .Tab { difficulty: .Medium }) }
+		if name == "levels-hard" { click(mut g, .Tab { difficulty: .Hard }) }
 		ticks(mut g, idle, at)
 	} else if name == "settings" {
 		click(mut g, .Settings)
 		ticks(mut g, idle, at)
-	} else if name == "select" || name == "medium" {
+	} else if name == "select" || name == "medium" || name == "hard" {
 		click(mut g, .Tube { slot: 2 })
 		ticks(mut g, idle, at)
 	} else if name == "pour" {
