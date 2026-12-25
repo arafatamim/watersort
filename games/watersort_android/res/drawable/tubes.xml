@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Three tubes of liquid, inside the 66dp safe circle of an adaptive icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Liquid, bottom layers then top layers. -->
+    <path android:fillColor="#FF2E93FF" android:pathData="M30,62 h13 v12 a6.5,6.5 0 0 1 -13,0 z" />
+    <path android:fillColor="#FFFF4D6D" android:pathData="M30,46 h13 v16 h-13 z" />
+    <path android:fillColor="#FFFFC93C" android:pathData="M47.5,56 h13 v18 a6.5,6.5 0 0 1 -13,0 z" />
+    <path android:fillColor="#FF36D986" android:pathData="M47.5,40 h13 v16 h-13 z" />
+    <path android:fillColor="#FFA66BFF" android:pathData="M65,68 h13 v6 a6.5,6.5 0 0 1 -13,0 z" />
+    <path android:fillColor="#FF2E93FF" android:pathData="M65,52 h13 v16 h-13 z" />
+    <!-- Glass. -->
+    <path android:strokeColor="#FFE8F7FF" android:strokeWidth="2.4" android:strokeLineCap="round"
+        android:fillColor="#00000000" android:pathData="M30,33 v41 a6.5,6.5 0 0 0 13,0 v-41" />
+    <path android:strokeColor="#FFE8F7FF" android:strokeWidth="2.4" android:strokeLineCap="round"
+        android:fillColor="#00000000" android:pathData="M47.5,33 v41 a6.5,6.5 0 0 0 13,0 v-41" />
+    <path android:strokeColor="#FFE8F7FF" android:strokeWidth="2.4" android:strokeLineCap="round"
+        android:fillColor="#00000000" android:pathData="M65,33 v41 a6.5,6.5 0 0 0 13,0 v-41" />
+</vector>

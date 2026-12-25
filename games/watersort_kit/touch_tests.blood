@@ -1,0 +1,82 @@
+namespace watersort_kit;
+
+priv fn tick(mut g: watersort_sim.Game, mut touch: watersort_kit.Touch, events: Vec<(u32, f32, f32, u32)>, mut next: u64) {
+	let v = watersort_kit.viewport(2340, 1080)
+	touch.begin_tick()
+	while next < events.len() {
+		let (kind, x, y, code) = events[next]
+		next += 1
+		if touch.apply(kind, x, y, code) { break }
+	}
+	watersort_sim.step(mut g, touch.frame(v), 1.0 / 120.0)
+}
+
+test "a tap shorter than a tick acts on lift, then leaves nothing hovered" {
+	let g = watersort_sim.new_game()
+	let found = watersort_sim.rect_of(g, .Settings)
+	assert found is .Some
+	let .Some(r) = found else { return }
+	// A 2340x1080 screen scales the design by 1.35 with 306 px side margins.
+	let v = watersort_kit.viewport(2340, 1080)
+	assert std.f32.abs(v.scale - 1.35) < 0.001
+	let x = r.center().x * v.scale + v.ox
+	let y = r.center().y * v.scale + v.oy
+
+	let touch = watersort_kit.Touch {}
+	let events: Vec<(u32, f32, f32, u32)> = [(watersort_kit.TOUCH_DOWN, x, y, 0u32), (watersort_kit.TOUCH_UP, x, y, 0u32)]
+	let next: u64 = 0
+	tick(mut g, mut touch, events, mut next)
+	// The finger is still down.
+	assert g.mode == .Menu
+	tick(mut g, mut touch, events, mut next)
+	assert g.mode == .Settings
+	tick(mut g, mut touch, events, mut next)
+	assert next == 2
+	let frame = touch.frame(v)
+	assert frame.pointer_buttons == 0u8
+	assert frame.pointer_x < 0.0
+}
+
+test "Android Back is Escape and a gamepad button is released again" {
+	assert watersort_kit.android_action(4) is .Some
+	assert watersort_kit.android_action(999) is .None
+
+	let touch = watersort_kit.Touch {}
+	assert touch.apply(watersort_kit.KEY_DOWN, 0.0, 0.0, 4)
+	let v = watersort_kit.viewport(1280, 800)
+	assert touch.frame(v).action_bits == 1u64 << watersort_sim.ESCAPE
+	assert touch.apply(watersort_kit.KEY_UP, 0.0, 0.0, 4)
+	assert touch.frame(v).action_bits == 0
+}
+
+test "a portrait screen uses the tall layout" {
+	let v = watersort_kit.viewport(1080, 2340)
+	assert v.tall
+	assert std.f32.abs(v.scale - 1.5) < 0.001
+	assert std.f32.abs(v.oy - 210.0) < 0.001
+	assert !watersort_kit.viewport(2340, 1080).tall
+}
+
+test "a cancelled gesture does nothing" {
+	let g = watersort_sim.new_game()
+	let found = watersort_sim.rect_of(g, .Settings)
+	assert found is .Some
+	let .Some(r) = found else { return }
+	let v = watersort_kit.viewport(1280, 800)
+	let x = r.center().x
+	let y = r.center().y
+
+	let touch = watersort_kit.Touch {}
+	let events: Vec<(u32, f32, f32, u32)> = [(watersort_kit.TOUCH_DOWN, x, y, 0u32), (watersort_kit.TOUCH_CANCEL, 0.0, 0.0, 0u32)]
+	let next: u64 = 0
+	for _ in 0..3u64 {
+		touch.begin_tick()
+		if next < events.len() {
+			let (kind, ex, ey, code) = events[next]
+			next += 1
+			let _ = touch.apply(kind, ex, ey, code)
+		}
+		watersort_sim.step(mut g, touch.frame(v), 1.0 / 120.0)
+	}
+	assert g.mode == .Menu
+}

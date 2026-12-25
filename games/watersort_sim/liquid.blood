@@ -1,0 +1,111 @@
+namespace watersort_sim;
+
+// Liquid geometry. The surface inside a tube is always level with the screen,
+// so for a tilted tube we solve for the height that holds the right area.
+
+/// Share of the tube that four units fill; the rest is headroom.
+priv const FILL: f32 = 0.86
+priv const ARC_STEPS: u64 = 12
+pub const watersort_sim.MAX_TILT: f32 = 1.72
+
+pub fn watersort_sim.rotate(v: spatial.Vec2, angle: f32) -> spatial.Vec2 {
+	let c = std.f32.cos(angle)
+	let s = std.f32.sin(angle)
+	spatial.Vec2.new(v.x * c - v.y * s, v.x * s + v.y * c)
+}
+
+/// Interior outline of a tube with half size (`hw`, `hh`), posed in screen space.
+pub fn watersort_sim.tube_outline(center: spatial.Vec2, angle: f32, hw: f32, hh: f32, wall: f32) -> Vec<spatial.Vec2> {
+	let iw = hw - wall
+	let bottom = hh - wall
+	let out: Vec<spatial.Vec2> = Vec.with_capacity<spatial.Vec2>(ARC_STEPS + 3)
+	let push = center.add(watersort_sim.rotate(spatial.Vec2.new(-iw, -hh), angle))
+	out.push(push)
+	out.push(center.add(watersort_sim.rotate(spatial.Vec2.new(iw, -hh), angle)))
+	for i in 0..=ARC_STEPS {
+		let a = std.f32.PI * i.to_f32() / ARC_STEPS.to_f32()
+		let p = spatial.Vec2.new(std.f32.cos(a) * iw, bottom - iw + std.f32.sin(a) * iw)
+		out.push(center.add(watersort_sim.rotate(p, angle)))
+	}
+	out
+}
+
+priv fn cross(a: spatial.Vec2, b: spatial.Vec2) -> f32 {
+	a.x * b.y - a.y * b.x
+}
+
+/// Area of the part of `outline` at or below screen height `level` (y grows down).
+pub fn watersort_sim.area_below(outline: Vec<spatial.Vec2>, level: f32) -> f32 {
+	let n = outline.len()
+	let first = spatial.Vec2.new(0.0, 0.0)
+	let prev = spatial.Vec2.new(0.0, 0.0)
+	let count: u64 = 0
+	let twice: f32 = 0.0
+	for i in 0..n {
+		let a = outline[i]
+		let b = outline[(i + 1) % n]
+		let a_in = a.y >= level
+		let b_in = b.y >= level
+		if a_in {
+			if count == 0 { first = a } else { twice += cross(prev, a) }
+			prev = a
+			count += 1
+		}
+		if a_in != b_in {
+			let t = (level - a.y) / (b.y - a.y)
+			let p = spatial.Vec2.new(a.x + (b.x - a.x) * t, level)
+			if count == 0 { first = p } else { twice += cross(prev, p) }
+			prev = p
+			count += 1
+		}
+	}
+	if count < 3 { return 0.0 }
+	std.f32.abs(twice + cross(prev, first)) * 0.5
+}
+
+/// Area of one unit of liquid in a tube of this size.
+pub fn watersort_sim.unit_area(hw: f32, hh: f32, wall: f32) -> f32 {
+	let iw = hw - wall
+	let height = hh * 2.0 - wall
+	let area = iw * 2.0 * (height - iw) + std.f32.PI * iw * iw * 0.5
+	area * FILL / 4.0
+}
+
+/// The screen height of the surface that leaves `area` below it.
+pub fn watersort_sim.level_for_area(outline: Vec<spatial.Vec2>, area: f32) -> f32 {
+	let lo: f32 = 1.0e9
+	let hi: f32 = -1.0e9
+	for p in outline {
+		lo = std.f32.min(lo, p.y)
+		hi = std.f32.max(hi, p.y)
+	}
+	for _ in 0..18 {
+		let mid = (lo + hi) * 0.5
+		if watersort_sim.area_below(outline, mid) > area { lo = mid } else { hi = mid }
+	}
+	(lo + hi) * 0.5
+}
+
+/// Center of a tube that is tilted by `angle` with its lip corner at `lip`.
+/// A positive angle pours to the right from the right-hand corner.
+pub fn watersort_sim.center_for_lip(lip: spatial.Vec2, angle: f32, hw: f32, hh: f32) -> spatial.Vec2 {
+	let side: f32 = if angle >= 0.0 { 1.0 } else { -1.0 }
+	lip.sub(watersort_sim.rotate(spatial.Vec2.new(side * hw, -hh), angle))
+}
+
+/// The smallest tilt toward `side` (+1 or -1) that brings the surface of
+/// `units` of liquid up to the lip.
+pub fn watersort_sim.pour_tilt(lip: spatial.Vec2, side: f32, units: f32) -> f32 {
+	let hw = watersort_sim.TUBE_HW
+	let hh = watersort_sim.TUBE_HH
+	let area = units * watersort_sim.unit_area(hw, hh, watersort_sim.TUBE_WALL)
+	let lo: f32 = 0.02
+	let hi = watersort_sim.MAX_TILT
+	for _ in 0..12 {
+		let mid = (lo + hi) * 0.5
+		let center = watersort_sim.center_for_lip(lip, side * mid, hw, hh)
+		let outline = watersort_sim.tube_outline(center, side * mid, hw, hh, watersort_sim.TUBE_WALL)
+		if watersort_sim.level_for_area(outline, area) <= lip.y + 3.0 { hi = mid } else { lo = mid }
+	}
+	side * hi
+}

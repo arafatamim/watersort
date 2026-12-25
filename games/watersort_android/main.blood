@@ -1,0 +1,13 @@
+namespace watersort_android;
+
+// The 64-bit ARM build of `watersort_mobile`, compiled natively.
+
+@export("wsa_game_run")
+pub fn watersort_android.game_run() -> i32 {
+	provide { watersort_mobile.Activity, gpu_native.NativeShim, audio_native.AudioShim } { watersort_mobile.run() }
+}
+
+@export("JNI_OnLoad")
+pub fn watersort_android.on_load(vm: u64, reserved: u64) -> i32 {
+	provide { watersort_mobile.Activity } { watersort_mobile.Activity.register(vm) }
+}

@@ -1,0 +1,355 @@
+namespace watersort_sim;
+
+// A screen is a list of `Prim`s. The host's shader evaluates each one as a
+// signed distance shape, so edges stay sharp at any window size.
+
+pub const watersort_sim.KIND_BOX: u32 = 0
+pub const watersort_sim.KIND_RING: u32 = 1
+pub const watersort_sim.KIND_GLOW: u32 = 2
+pub const watersort_sim.KIND_TEXT: u32 = 3
+pub const watersort_sim.KIND_TEXT_LIQUID: u32 = 4
+pub const watersort_sim.KIND_LIQUID: u32 = 5
+pub const watersort_sim.KIND_TUBE_BACK: u32 = 6
+pub const watersort_sim.KIND_TUBE_FRONT: u32 = 7
+pub const watersort_sim.KIND_STAR: u32 = 8
+pub const watersort_sim.KIND_ARC: u32 = 9
+pub const watersort_sim.KIND_TRIANGLE: u32 = 10
+pub const watersort_sim.KIND_BACKDROP: u32 = 11
+
+/// Glyph atlas layout produced by `platform_native`'s font rasterizer. The two
+/// weights are stacked vertically in one texture.
+pub const watersort_sim.GLYPHS: u64 = 96
+pub const watersort_sim.FONT_PX: f32 = 54.0
+priv const CELL: f32 = 72.0
+priv const PEN_X: f32 = 12.0
+priv const BASELINE: f32 = 52.0
+priv const ATLAS_W: f32 = 1152.0
+priv const ATLAS_H: f32 = 864.0
+
+@derive(Copy)
+pub struct watersort_sim.Prim {
+	pub kind: u32
+	/// Center, half extents, extra quad margin and rotation in design space.
+	pub cx: f32
+	pub cy: f32
+	pub hw: f32
+	pub hh: f32
+	pub pad: f32 = 2.0
+	pub rot: f32 = 0.0
+	/// Meaning depends on `kind`; see the shader. A box or ring holds here the
+	/// center and half extents of a part inside it that needs no pixels, as
+	/// offsets from its own center.
+	pub shape: [f32; 4] = [0.0; 4]
+	pub params: [f32; 4] = [0.0; 4]
+	pub color: [f32; 4] = [0.0; 4]
+	pub color2: [f32; 4] = [0.0; 4]
+	/// How far the shader darkens it, for whatever sits behind a dialog.
+	pub dim: f32 = 0.0
+}
+
+/// Glyph advances in em units: 96 for the heavy weight, then 96 for the light.
+pub struct watersort_sim.Metrics {
+	pub advances: Vec<f32>
+}
+
+/// Evenly spaced metrics, for drawing without a loaded font.
+pub fn watersort_sim.Metrics.fixed(advance: f32) -> watersort_sim.Metrics {
+	let advances: Vec<f32> = []
+	for _ in 0..watersort_sim.GLYPHS * 2 { advances.push(advance) }
+	watersort_sim.Metrics { advances }
+}
+
+@derive(Copy, std.Eq)
+pub enum watersort_sim.Weight { Bold, Regular }
+
+@derive(Copy, std.Eq)
+pub enum watersort_sim.Align { Left, Center, Right }
+
+/// Group transform: scale about a pivot, then shift, then fade.
+@derive(Copy)
+pub struct watersort_sim.Xf {
+	pub dx: f32 = 0.0
+	pub dy: f32 = 0.0
+	pub scale: f32 = 1.0
+	pub px: f32 = 0.0
+	pub py: f32 = 0.0
+	pub alpha: f32 = 1.0
+}
+
+pub struct watersort_sim.Canvas {
+	pub prims: Vec<watersort_sim.Prim>
+	pub metrics: watersort_sim.Metrics
+	pub xf: watersort_sim.Xf
+	/// Applied after `xf`; see `panel_frame`.
+	pub frame: watersort_sim.Frame
+	/// The design-space area visible in the window, which may exceed the design.
+	pub view: watersort_sim.Rect
+}
+
+pub fn watersort_sim.Canvas.new(move metrics: watersort_sim.Metrics, view: watersort_sim.Rect) -> watersort_sim.Canvas {
+	watersort_sim.Canvas { prims: [], metrics: move metrics, xf: watersort_sim.Xf {}, frame: watersort_sim.Frame {}, view }
+}
+
+priv fn channel(color: u32, shift: u32) -> f32 {
+	((color >> shift) & 255).to_f32() / 255.0
+}
+
+/// Converts straight-alpha 0xRRGGBBAA.
+pub fn watersort_sim.rgba(color: u32) -> [f32; 4] {
+	[channel(color, 24), channel(color, 16), channel(color, 8), channel(color, 0)]
+}
+
+pub fn watersort_sim.fade(color: u32, opacity: f32) -> u32 {
+	let a = std.f32.round((color & 255).to_f32() * std.f32.clamp(opacity, 0.0, 1.0)).to_u32()
+	(color & 0xffffff00u32) | a
+}
+
+pub fn watersort_sim.mix(a: u32, b: u32, amount: f32) -> u32 {
+	let t = std.f32.clamp(amount, 0.0, 1.0)
+	let color: u32 = 0
+	for shift in [0u32, 8, 16, 24] {
+		let x = ((a >> shift) & 255).to_f32()
+		let y = ((b >> shift) & 255).to_f32()
+		color |= std.f32.round(x + (y - x) * t).to_u32() << shift
+	}
+	color
+}
+
+priv fn point(c: watersort_sim.Canvas, x: f32, y: f32) -> spatial.Vec2 {
+	let t = c.xf
+	let f = c.frame
+	let px = (x - t.px) * t.scale + t.px + t.dx
+	let py = (y - t.py) * t.scale + t.py + t.dy
+	spatial.Vec2.new(px * f.scale + f.ox, py * f.scale + f.oy)
+}
+
+priv fn len(c: watersort_sim.Canvas, value: f32) -> f32 {
+	value * c.xf.scale * c.frame.scale
+}
+
+priv fn tint(c: watersort_sim.Canvas, color: u32) -> [f32; 4] {
+	let out = watersort_sim.rgba(color)
+	out[3] *= c.xf.alpha
+	out
+}
+
+/// A rounded box with a vertical gradient. `softness` blurs the edge.
+pub fn watersort_sim.Canvas.box(
+	mut c: watersort_sim.Canvas, r: watersort_sim.Rect, radius: f32,
+	top: u32, bottom: u32, softness: f32 = 0.0, angle: f32 = 0.0,
+) {
+	let center = point(c, r.x + r.w * 0.5, r.y + r.h * 0.5)
+	let hw = len(c, r.w * 0.5)
+	let hh = len(c, r.h * 0.5)
+	c.prims.push(watersort_sim.Prim {
+		kind: watersort_sim.KIND_BOX, cx: center.x, cy: center.y, hw, hh,
+		pad: len(c, softness) + 2.0, rot: angle,
+		shape: [hw, hh, std.f32.min(len(c, radius), std.f32.min(hw, hh)), len(c, softness)],
+		color: tint(c, top), color2: tint(c, bottom),
+	})
+}
+
+pub fn watersort_sim.Canvas.fill(mut c: watersort_sim.Canvas, r: watersort_sim.Rect, radius: f32, color: u32) {
+	c.box(r, radius, color, color)
+}
+
+/// How far inside a rounded box's edge a plain rectangle must start to stay
+/// within its rounded corners, `edge` units further in.
+priv fn inset(radius: f32, edge: f32) -> f32 {
+	edge + std.f32.max(radius - edge, 0.0) * 0.3 + 2.0
+}
+
+/// The soft shadow `caster` throws `drop` units down. The part the caster covers
+/// is left out, because shading it costs a TV milliseconds and shows nothing.
+pub fn watersort_sim.Canvas.shadow(
+	mut c: watersort_sim.Canvas, caster: watersort_sim.Rect, radius: f32, drop: f32, softness: f32, color: u32,
+) {
+	let r = watersort_sim.rect(caster.x, caster.y + drop, caster.w, caster.h)
+	c.box(r, radius, color, color, softness)
+	let in_by = inset(radius, 0.0)
+	let last = c.prims.len() - 1
+	let p = c.prims[last]
+	p.params = [0.0, -len(c, drop), len(c, caster.w * 0.5 - in_by), len(c, caster.h * 0.5 - in_by)]
+	c.prims[last] = p
+}
+
+/// An outline drawn inside the edge of a rounded box.
+pub fn watersort_sim.Canvas.ring(mut c: watersort_sim.Canvas, r: watersort_sim.Rect, radius: f32, width: f32, color: u32) {
+	let center = point(c, r.x + r.w * 0.5, r.y + r.h * 0.5)
+	let hw = len(c, r.w * 0.5)
+	let hh = len(c, r.h * 0.5)
+	let corner = std.f32.min(len(c, radius), std.f32.min(hw, hh))
+	let in_by = inset(corner, len(c, width))
+	c.prims.push(watersort_sim.Prim {
+		kind: watersort_sim.KIND_RING, cx: center.x, cy: center.y, hw, hh,
+		shape: [hw, hh, corner, len(c, width)],
+		params: [0.0, 0.0, hw - in_by, hh - in_by],
+		color: tint(c, color),
+	})
+}
+
+pub fn watersort_sim.Canvas.circle(mut c: watersort_sim.Canvas, center: spatial.Vec2, radius: f32, color: u32) {
+	c.fill(watersort_sim.rect(center.x - radius, center.y - radius, radius * 2.0, radius * 2.0), radius, color)
+}
+
+/// A soft round light.
+pub fn watersort_sim.Canvas.glow(mut c: watersort_sim.Canvas, center: spatial.Vec2, radius: f32, color: u32) {
+	let p = point(c, center.x, center.y)
+	let r = len(c, radius)
+	c.prims.push(watersort_sim.Prim {
+		kind: watersort_sim.KIND_GLOW, cx: p.x, cy: p.y, hw: r, hh: r,
+		shape: [r, 0.0, 0.0, 0.0], color: tint(c, color),
+	})
+}
+
+/// A straight stroke with round ends.
+pub fn watersort_sim.Canvas.line(mut c: watersort_sim.Canvas, a: spatial.Vec2, b: spatial.Vec2, width: f32, color: u32) {
+	let d = b.sub(a)
+	let length = d.len() + width
+	let mid = a.add(d.scale(0.5))
+	c.box(
+		watersort_sim.rect(mid.x - length * 0.5, mid.y - width * 0.5, length, width),
+		width * 0.5, color, color, 0.0, std.f32.atan2(d.y, d.x),
+	)
+}
+
+pub fn watersort_sim.Canvas.star(mut c: watersort_sim.Canvas, center: spatial.Vec2, radius: f32, color: u32, angle: f32 = 0.0) {
+	let p = point(c, center.x, center.y)
+	let r = len(c, radius)
+	c.prims.push(watersort_sim.Prim {
+		kind: watersort_sim.KIND_STAR, cx: p.x, cy: p.y, hw: r, hh: r, rot: angle,
+		shape: [r, 0.0, 0.0, 0.0], color: tint(c, color),
+	})
+}
+
+/// Part of a circle's outline, clockwise from `start` radians.
+pub fn watersort_sim.Canvas.arc(
+	mut c: watersort_sim.Canvas, center: spatial.Vec2, radius: f32, width: f32,
+	start: f32, sweep: f32, color: u32,
+) {
+	let p = point(c, center.x, center.y)
+	let r = len(c, radius)
+	let w = len(c, width)
+	c.prims.push(watersort_sim.Prim {
+		kind: watersort_sim.KIND_ARC, cx: p.x, cy: p.y, hw: r + w, hh: r + w,
+		shape: [r, w, start, sweep], color: tint(c, color),
+	})
+}
+
+pub fn watersort_sim.Canvas.triangle(mut c: watersort_sim.Canvas, a: spatial.Vec2, b: spatial.Vec2, d: spatial.Vec2, color: u32) {
+	let p = point(c, a.x, a.y)
+	let q = point(c, b.x, b.y)
+	let s = point(c, d.x, d.y)
+	let cx = (std.f32.min(p.x, std.f32.min(q.x, s.x)) + std.f32.max(p.x, std.f32.max(q.x, s.x))) * 0.5
+	let cy = (std.f32.min(p.y, std.f32.min(q.y, s.y)) + std.f32.max(p.y, std.f32.max(q.y, s.y))) * 0.5
+	let hw = std.f32.max(p.x, std.f32.max(q.x, s.x)) - cx
+	let hh = std.f32.max(p.y, std.f32.max(q.y, s.y)) - cy
+	c.prims.push(watersort_sim.Prim {
+		kind: watersort_sim.KIND_TRIANGLE, cx, cy, hw, hh,
+		shape: [p.x - cx, p.y - cy, q.x - cx, q.y - cy],
+		params: [s.x - cx, s.y - cy, 0.0, 0.0],
+		color: tint(c, color),
+	})
+}
+
+/// Glass behind and in front of a tube's liquid. `center` and `angle` pose it.
+pub fn watersort_sim.Canvas.tube(
+	mut c: watersort_sim.Canvas, kind: u32, center: spatial.Vec2, angle: f32,
+	hw: f32, hh: f32, wall: f32, color: u32,
+) {
+	let p = point(c, center.x, center.y)
+	c.prims.push(watersort_sim.Prim {
+		kind, cx: p.x, cy: p.y, hw: len(c, hw), hh: len(c, hh), rot: angle,
+		shape: [len(c, hw), len(c, hh), len(c, wall), 0.0],
+		color: tint(c, color),
+	})
+}
+
+/// Liquid in a tube from its bottom up to screen height `level`, with waves of
+/// `amplitude` pixels on the surface.
+pub fn watersort_sim.Canvas.liquid(
+	mut c: watersort_sim.Canvas, center: spatial.Vec2, angle: f32,
+	hw: f32, hh: f32, wall: f32, level: f32, color: u32, amplitude: f32, phase: f32, time: f32,
+) {
+	let p = point(c, center.x, center.y)
+	let surface = point(c, center.x, level).y
+	c.prims.push(watersort_sim.Prim {
+		kind: watersort_sim.KIND_LIQUID, cx: p.x, cy: p.y, hw: len(c, hw), hh: len(c, hh), rot: angle,
+		shape: [len(c, hw), len(c, hh), len(c, wall), len(c, 1.0)],
+		params: [surface, len(c, amplitude), phase, time],
+		color: tint(c, color),
+	})
+}
+
+/// The full-window water backdrop.
+pub fn watersort_sim.Canvas.backdrop(
+	mut c: watersort_sim.Canvas, time: f32, design: spatial.Vec2, top: u32, bottom: u32,
+) {
+	let v = c.view
+	c.prims.push(watersort_sim.Prim {
+		kind: watersort_sim.KIND_BACKDROP,
+		cx: v.x + v.w * 0.5, cy: v.y + v.h * 0.5, hw: v.w * 0.5, hh: v.h * 0.5,
+		params: [time, design.x, design.y, 0.0],
+		color: watersort_sim.rgba(top), color2: watersort_sim.rgba(bottom),
+	})
+}
+
+/// The glyph slot of one character, or the space when the font lacks it.
+priv fn slot(ch: u32) -> u64 {
+	if ch >= 32 && ch <= 126 { return (ch - 32).to_u64() }
+	// The middle dot.
+	if ch == 183 { return 95 }
+	0
+}
+
+pub fn watersort_sim.Canvas.text_width(
+	c: watersort_sim.Canvas, text: str, size: f32, weight: watersort_sim.Weight,
+) -> f32 {
+	let base: u64 = if weight == .Bold { 0 } else { watersort_sim.GLYPHS }
+	let width: f32 = 0.0
+	for ch in text.chars() {
+		width += c.metrics.advances[base + slot(ch)] * size
+	}
+	width
+}
+
+/// One line of text whose capital letters are centered on `at.y`.
+/// `softness` widens the edge for shadows and halos. `liquid` fills the letters
+/// with a second color below a moving waterline given in design space.
+pub fn watersort_sim.Canvas.text(
+	mut c: watersort_sim.Canvas, text: str, at: spatial.Vec2, size: f32, color: u32,
+	align: watersort_sim.Align = .Center,
+	weight: watersort_sim.Weight = .Bold,
+	softness: f32 = 0.0,
+	liquid: Option<(u32, f32, f32)> = .None,
+) {
+	let font: u64 = if weight == .Bold { 0 } else { 1 }
+	let width = c.text_width(text, size, weight)
+	let pen = if align == .Left { at.x } else if align == .Right { at.x - width } else { at.x - width * 0.5 }
+	let k = size / watersort_sim.FONT_PX
+	let baseline = at.y + size * 0.35
+	for ch in text.chars() {
+		let index = slot(ch)
+		if index != 0 {
+			let col = (index % 16).to_f32()
+			let row = (index / 16).to_f32()
+			let u = col * CELL / ATLAS_W
+			let v = (row * CELL + font.to_f32() * 6.0 * CELL) / ATLAS_H
+			let center = point(c, pen + (CELL * 0.5 - PEN_X) * k, baseline + (CELL * 0.5 - BASELINE) * k)
+			let half = len(c, CELL * 0.5 * k)
+			let prim = watersort_sim.Prim {
+				kind: watersort_sim.KIND_TEXT, cx: center.x, cy: center.y, hw: half, hh: half, pad: 0.0,
+				shape: [u, v, u + CELL / ATLAS_W, v + CELL / ATLAS_H],
+				params: [softness, 0.5, 0.0, 0.0],
+				color: tint(c, color),
+			}
+			if liquid is .Some((fill, level, phase)) {
+				prim.kind = watersort_sim.KIND_TEXT_LIQUID
+				prim.params = [softness, 0.5, point(c, 0.0, level).y, phase]
+				prim.color2 = tint(c, fill)
+			}
+			c.prims.push(prim)
+		}
+		pen += c.metrics.advances[font * watersort_sim.GLYPHS + index] * size
+	}
+}

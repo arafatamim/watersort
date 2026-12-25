@@ -1,0 +1,19 @@
+Package {
+	name: "watersort_r36s"
+	entry: "watersort_r36s.main"
+	deps: [
+		Dep { name: "input" }
+		Dep { name: "audio_api" }
+		Dep { name: "audio_native", allow_ffi: true }
+		Dep { name: "watersort_kit" }
+		Dep { name: "watersort_sim" }
+	]
+	ffi: Ffi {
+		symbols: ["wsr_*", "ban_*"]
+		linux: Link {
+			c_sources: ["csrc/host.c"]
+			c_flags: ["-std=c11", "-Wall", "-Wextra", "-I.build"]
+			libs: ["SDL3", "vulkan"]
+		}
+	}
+}

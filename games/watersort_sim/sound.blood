@@ -1,0 +1,153 @@
+namespace watersort_sim;
+
+// Which recorded clip each effect uses, and the synthesized ambient loop. The
+// loop is rendered to PCM once, one clip per step, so any mixer can play it.
+
+/// Effect clips in `games/watersort/assets`; `clip_index` relies on the order.
+pub const watersort_sim.CLIPS: [str; 22] = [
+	"select1", "select2", "select3", "deselect",
+	"pour01", "pour02", "pour03", "pour04", "pour11", "pour12", "pour13",
+	"pour21", "pour22", "pour31",
+	"done", "tube", "invalid", "undo", "restart", "pause", "resume", "won"
+]
+
+pub const watersort_sim.MUSIC_STEPS: u64 = 32
+pub const watersort_sim.MUSIC_RATE: u32 = 48000
+priv const MUSIC_STEP: f32 = 0.36
+priv const RATE: u64 = 48000
+
+@derive(Copy)
+pub enum watersort_sim.Sfx {
+	Select { color: u8 }
+	Deselect
+	Pour { level: u64, amount: u64 }
+	Done
+	Tube
+	Invalid
+	Undo
+	Restart
+	Pause
+	Resume
+	Won
+}
+
+pub fn watersort_sim.clip_index(sfx: watersort_sim.Sfx) -> u64 {
+	match sfx {
+		.Select { color } => (color.to_u64() + 2) % 3,
+		.Deselect => 3,
+		.Pour { level, amount } => {
+			let first: [u64; 4] = [4, 8, 11, 13]
+			first[level] + amount - 1
+		}
+		.Done => 14,
+		.Tube => 15,
+		.Invalid => 16,
+		.Undo => 17,
+		.Restart => 18,
+		.Pause => 19,
+		.Resume => 20,
+		.Won => 21,
+	}
+}
+
+@derive(Copy, std.Eq)
+priv enum Wave { Sine, Triangle, Noise }
+
+@derive(Copy)
+priv struct Tone {
+	wave: Wave = .Sine
+	hz: f32
+	end_hz: f32 = 0.0
+	ms: u64
+	delay_ms: u64 = 0
+	gain: f32
+	pan: f32 = 0.0
+}
+
+/// The tones that start on one step of the D-major pentatonic loop.
+priv fn step_tones(step: u64) -> Vec<Tone> {
+	let tones: Vec<Tone> = []
+	let melody: [f32; 32] = [
+		293.66, 0.0, 440.0, 369.99, 329.63, 0.0, 493.88, 440.0,
+		293.66, 369.99, 0.0, 440.0, 493.88, 0.0, 369.99, 329.63,
+		293.66, 0.0, 440.0, 587.33, 659.25, 0.0, 493.88, 440.0,
+		369.99, 0.0, 587.33, 440.0, 329.63, 369.99, 0.0, 440.0
+	]
+	let hz = melody[step]
+	if hz > 0.0 {
+		let pan: f32 = if step % 2 == 0 { -0.28 } else { 0.28 }
+		tones.push(Tone { hz, ms: 430, gain: 0.05, pan })
+		tones.push(Tone { wave: .Triangle, hz: hz * 2.0, ms: 240, gain: 0.017, pan: -pan * 0.5, delay_ms: 8 })
+		tones.push(Tone { hz: hz * 0.5, ms: 520, gain: 0.022, pan: -pan * 0.35, delay_ms: 12 })
+		if step % 8 == 5 {
+			tones.push(Tone { hz: hz * 2.0, end_hz: hz * 2.25, ms: 180, gain: 0.02, pan: 0.1, delay_ms: 80 })
+		}
+	}
+	if step == 0 || step == 16 {
+		tones.push(Tone { hz: 146.83, ms: 1300, gain: 0.045 })
+		tones.push(Tone { hz: 92.0, end_hz: 55.0, ms: 190, gain: 0.055 })
+	} else if step == 8 || step == 24 {
+		tones.push(Tone { hz: 220.0, ms: 1100, gain: 0.04 })
+		tones.push(Tone { hz: 110.0, end_hz: 62.0, ms: 170, gain: 0.045 })
+	}
+	if step % 8 == 4 {
+		let drops: [f32; 4] = [1174.66, 987.77, 1318.51, 880.0]
+		let i = step / 8
+		tones.push(Tone {
+			hz: drops[i], end_hz: drops[i] * 1.28, ms: 145, gain: 0.03,
+			pan: -0.3 + i.to_f32() * 0.2, delay_ms: 110,
+		})
+	}
+	if step % 4 == 2 {
+		let pan: f32 = if step % 8 == 2 { 0.2 } else { -0.2 }
+		tones.push(Tone { wave: .Noise, hz: 820.0, ms: 24, gain: 0.018, pan })
+	}
+	tones
+}
+
+/// Adds one tone to interleaved stereo samples, with a 2 ms attack and a linear decay.
+priv fn mix_tone(mut out: Vec<f32>, t: Tone, seed: u64) {
+	let frames = t.ms * (RATE / 1000)
+	let delay = t.delay_ms * (RATE / 1000)
+	let end = if t.end_hz > 0.0 { t.end_hz } else { t.hz }
+	let step = t.hz / RATE.to_f32()
+	let sweep = (end - t.hz) / (frames * RATE).to_f32()
+	let attack = std.num.min(RATE / 500, frames / 4)
+	let left = t.gain * std.f32.min(1.0 - t.pan, 1.0)
+	let right = t.gain * std.f32.min(1.0 + t.pan, 1.0)
+	let phase: f32 = 0.0
+	let rng = spatial.SeededRng.new(seed)
+	for age in 0..frames {
+		let value: f32 = match t.wave {
+			.Sine => std.f32.sin(phase * std.f32.TAU),
+			.Triangle => 1.0 - 4.0 * std.f32.abs(phase - 0.5),
+			.Noise => rng.next_f32() * 2.0 - 1.0,
+		}
+		let level: f32 = if age < attack {
+			age.to_f32() / attack.to_f32()
+		} else {
+			(frames - 1 - age).to_f32() / (frames - 1 - attack).to_f32()
+		}
+		let i = (delay + age) * 2
+		out[i] += value * level * left
+		out[i + 1] += value * level * right
+		phase += step + sweep * age.to_f32()
+		phase -= std.f32.floor(phase)
+	}
+}
+
+/// Interleaved stereo PCM at `MUSIC_RATE` for one step of the loop. It may ring
+/// past the next step; an empty result means the step is silent.
+pub fn watersort_sim.music_clip(step: u64) -> Vec<f32> {
+	let tones = step_tones(step % watersort_sim.MUSIC_STEPS)
+	let frames: u64 = 0
+	for t in tones {
+		frames = std.num.max(frames, (t.ms + t.delay_ms) * (RATE / 1000))
+	}
+	let out: Vec<f32> = Vec.with_capacity<f32>(frames * 2)
+	for _ in 0..frames * 2 { out.push(0.0) }
+	for i in 0..tones.len() {
+		mix_tone(mut out, tones[i], step * 16 + i + 1)
+	}
+	out
+}

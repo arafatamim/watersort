@@ -1,0 +1,143 @@
+namespace watersort_sim;
+
+// The puzzle board as a Bloody ECS world: one entity per tube. A board clones and
+// compares by value, so undo history is a list of boards.
+
+pub const watersort_sim.CAPACITY: u64 = 4
+pub const watersort_sim.EASY_TUBES: u64 = 5
+pub const watersort_sim.HARD_TUBES: u64 = 7
+
+/// Colour ids: 0 empty, 1 red, 2 yellow, 3 blue, 4 green, 5 purple.
+@derive(Copy, ecs.CanonicalEq, std.Show, std.Json, bind.Pack)
+pub struct watersort_sim.Tube {
+	/// Bottom to top.
+	pub c0: u8 = 0
+	pub c1: u8 = 0
+	pub c2: u8 = 0
+	pub c3: u8 = 0
+	pub height: u64 = 0
+}
+
+pub fn watersort_sim.Tube.cell(t: watersort_sim.Tube, k: u64) -> u8 {
+	match k {
+		0 => t.c0,
+		1 => t.c1,
+		2 => t.c2,
+		_ => t.c3,
+	}
+}
+
+pub fn watersort_sim.Tube.set_cell(mut t: watersort_sim.Tube, k: u64, color: u8) {
+	match k {
+		0 => { t.c0 = color },
+		1 => { t.c1 = color },
+		2 => { t.c2 = color },
+		_ => { t.c3 = color },
+	}
+}
+
+@derive(ecs.World)
+pub struct watersort_sim.Board {
+	@ecs.World(kind: "entities")
+	pub entities: ecs.Entities
+	pub tubes: ecs.Dense<watersort_sim.Tube>
+}
+
+/// Builds a board from bottom-to-top cells, four per tube.
+pub fn watersort_sim.Board.from_cells(cells: [u8; 28], count: u64) -> watersort_sim.Board {
+	let board = watersort_sim.Board {
+		entities: ecs.Entities.new(),
+		tubes: ecs.Dense.new<watersort_sim.Tube>(),
+	}
+	for slot in 0..count {
+		let tube = watersort_sim.Tube {}
+		for k in 0..watersort_sim.CAPACITY {
+			let color = cells[slot * watersort_sim.CAPACITY + k]
+			tube.set_cell(k, color)
+			if color != 0 { tube.height += 1 }
+		}
+		let entity = board.entities.spawn()
+		board.tubes.insert(entity, tube, 0u64)
+	}
+	board
+}
+
+pub fn watersort_sim.Board.count(b: watersort_sim.Board) -> u64 {
+	b.tubes.len()
+}
+
+pub fn watersort_sim.Board.tube(b: watersort_sim.Board, slot: u64) -> watersort_sim.Tube {
+	b.tubes.data[slot]
+}
+
+pub fn watersort_sim.Board.set_tube(mut b: watersort_sim.Board, slot: u64, tube: watersort_sim.Tube) {
+	b.tubes.data[slot] = tube
+}
+
+pub fn watersort_sim.Board.height(b: watersort_sim.Board, slot: u64) -> u64 {
+	b.tube(slot).height
+}
+
+pub fn watersort_sim.Board.cell(b: watersort_sim.Board, slot: u64, k: u64) -> u8 {
+	b.tube(slot).cell(k)
+}
+
+pub fn watersort_sim.Board.top_color(b: watersort_sim.Board, slot: u64) -> u8 {
+	let tube = b.tube(slot)
+	if tube.height == 0 { return 0 }
+	tube.cell(tube.height - 1)
+}
+
+/// How many units a legal pour moves; zero means the pour is invalid. A pour
+/// moves the whole top run of one colour, capped by the destination's space.
+pub fn watersort_sim.Board.pour_amount(b: watersort_sim.Board, from: u64, to: u64) -> u64 {
+	if from == to || from >= b.count() || to >= b.count() { return 0 }
+	let src = b.tube(from)
+	let dst = b.tube(to)
+	if src.height == 0 || dst.height >= watersort_sim.CAPACITY { return 0 }
+	let color = b.top_color(from)
+	if dst.height > 0 && b.top_color(to) != color { return 0 }
+	let run: u64 = 1
+	let j = src.height - 1
+	while j > 0 {
+		if src.cell(j - 1) != color { break }
+		run += 1
+		j -= 1
+	}
+	std.num.min(run, watersort_sim.CAPACITY - dst.height)
+}
+
+/// Moves `amount` units. The caller has checked it with `pour_amount`.
+pub fn watersort_sim.Board.pour(mut b: watersort_sim.Board, from: u64, to: u64, amount: u64) {
+	let src = b.tube(from)
+	let dst = b.tube(to)
+	for i in 0..amount {
+		let top = src.height - amount + i
+		dst.set_cell(dst.height + i, src.cell(top))
+		src.set_cell(top, 0)
+	}
+	src.height -= amount
+	dst.height += amount
+	b.set_tube(from, src)
+	b.set_tube(to, dst)
+}
+
+/// Full and of one colour.
+pub fn watersort_sim.Board.is_complete(b: watersort_sim.Board, slot: u64) -> bool {
+	let tube = b.tube(slot)
+	if tube.height != watersort_sim.CAPACITY { return false }
+	for k in 1..watersort_sim.CAPACITY {
+		if tube.cell(k) != tube.cell(0) { return false }
+	}
+	true
+}
+
+pub fn watersort_sim.Board.is_solved(b: watersort_sim.Board) -> bool {
+	let filled: u64 = 0
+	for slot in 0..b.count() {
+		if b.height(slot) == 0 { continue }
+		filled += 1
+		if !b.is_complete(slot) { return false }
+	}
+	filled > 0
+}

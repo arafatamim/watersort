@@ -1,0 +1,11 @@
+Package {
+	name: "watersort_kit"
+	caps: []
+	deps: [
+		Dep { name: "assets" }
+		Dep { name: "audio_api" }
+		Dep { name: "gpu_api" }
+		Dep { name: "input" }
+		Dep { name: "watersort_sim" }
+	]
+}

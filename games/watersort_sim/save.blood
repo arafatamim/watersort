@@ -1,0 +1,82 @@
+namespace watersort_sim;
+
+// Progress and settings, kept between runs as a few lines of text.
+
+@derive(Copy)
+pub struct watersort_sim.Save {
+	/// Best star count per level; zero means unsolved.
+	pub easy: [u8; 50] = [0; 50]
+	pub hard: [u8; 10] = [0; 10]
+	pub music: bool = true
+	pub sound: bool = true
+	/// Off reduces movement: no drifting bubbles, drops, shakes or confetti.
+	pub motion: bool = true
+}
+
+pub fn watersort_sim.Save.stars(s: watersort_sim.Save, difficulty: watersort_sim.Difficulty, level: u64) -> u8 {
+	if difficulty == .Hard { s.hard[level] } else { s.easy[level] }
+}
+
+/// Keeps the best result.
+pub fn watersort_sim.Save.record(mut s: watersort_sim.Save, difficulty: watersort_sim.Difficulty, level: u64, stars: u8) {
+	if stars <= s.stars(difficulty, level) { return }
+	if difficulty == .Hard { s.hard[level] = stars } else { s.easy[level] = stars }
+}
+
+pub fn watersort_sim.Save.solved(s: watersort_sim.Save, difficulty: watersort_sim.Difficulty) -> u64 {
+	let count: u64 = 0
+	for i in 0..watersort_sim.level_count(difficulty) {
+		if s.stars(difficulty, i) > 0 { count += 1 }
+	}
+	count
+}
+
+/// The first unsolved level, or the first level once everything is solved.
+pub fn watersort_sim.Save.next_level(s: watersort_sim.Save, difficulty: watersort_sim.Difficulty) -> u64 {
+	for i in 0..watersort_sim.level_count(difficulty) {
+		if s.stars(difficulty, i) == 0 { return i }
+	}
+	0
+}
+
+priv fn flag(value: bool) -> str {
+	if value { "1" } else { "0" }
+}
+
+pub fn watersort_sim.Save.encode(s: watersort_sim.Save) -> str {
+	let easy = ""
+	for i in 0..50u64 { easy = "$easy${s.easy[i]}" }
+	let hard = ""
+	for i in 0..10u64 { hard = "$hard${s.hard[i]}" }
+	"music ${flag(s.music)}\nsound ${flag(s.sound)}\nmotion ${flag(s.motion)}\neasy $easy\nhard $hard\n"
+}
+
+/// Unknown or damaged lines are ignored, leaving the defaults.
+pub fn watersort_sim.Save.decode(text: str) -> watersort_sim.Save {
+	let s = watersort_sim.Save {}
+	for line in std.text.split(text, "\n") {
+		let parts = std.text.split(line, " ")
+		if parts.len() != 2 { continue }
+		let key = parts[0].clone()
+		let value = parts[1].clone()
+		if key == "music" {
+			s.music = value != "0"
+		} else if key == "sound" {
+			s.sound = value != "0"
+		} else if key == "motion" {
+			s.motion = value != "0"
+		} else if key == "easy" || key == "hard" {
+			let i: u64 = 0
+			for ch in value.chars() {
+				// ASCII '0' to '3'.
+				if ch >= 48 && ch <= 51 {
+					let stars = (ch - 48).to_u8()
+					if key == "easy" && i < 50 { s.easy[i] = stars }
+					if key == "hard" && i < 10 { s.hard[i] = stars }
+				}
+				i += 1
+			}
+		}
+	}
+	s
+}

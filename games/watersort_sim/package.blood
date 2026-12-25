@@ -1,0 +1,10 @@
+Package {
+	name: "watersort_sim"
+	caps: []
+	deps: [
+		Dep { name: "ecs" }
+		Dep { name: "spatial" }
+		Dep { name: "input" }
+	]
+	test_deps: [Dep { name: "verify", source: .Blood }]
+}

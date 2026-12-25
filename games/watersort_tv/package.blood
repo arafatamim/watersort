@@ -1,0 +1,14 @@
+Package {
+	name: "watersort_tv"
+	caps: []
+	deps: [
+		Dep { name: "audio_native", allow_ffi: true }
+		Dep { name: "gpu_native", allow_ffi: true }
+		Dep { name: "watersort_mobile", allow_ffi: true }
+	]
+	ffi: Ffi {
+		symbols: ["wsa_*", "bgn_*", "ban_*"]
+		// The engine's shims are imports, supplied by the C around the module.
+		common: Link { ld_flags: ["--allow-undefined"] }
+	}
+}

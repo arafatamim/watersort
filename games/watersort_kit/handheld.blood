@@ -1,0 +1,31 @@
+namespace watersort_kit;
+
+// A handheld's buttons, as bits numbered like SDL_GamepadButton. On the R36S
+// the mapping turns its A button into SDL's south, its B into east.
+
+/// What the game should hear for these buttons. A confirms and B goes back, as
+/// handhelds do, so the two differ from a desktop pad's.
+pub fn watersort_kit.handheld_actions(buttons: u32) -> u64 {
+	let map: [(u32, u64); 12] = [
+		(0u32, watersort_sim.PAD_SOUTH), (1u32, watersort_sim.ESCAPE),
+		(2u32, watersort_sim.PAD_WEST), (3u32, watersort_sim.PAD_NORTH),
+		(4u32, watersort_sim.PAD_SELECT), (6u32, watersort_sim.PAD_START),
+		(9u32, watersort_sim.PAD_LB), (10u32, watersort_sim.PAD_RB),
+		(11u32, watersort_sim.PAD_UP), (12u32, watersort_sim.PAD_DOWN),
+		(13u32, watersort_sim.PAD_LEFT), (14u32, watersort_sim.PAD_RIGHT)
+	]
+	let bits: u64 = 0
+	for i in 0..12u64 {
+		let (button, action) = map[i]
+		if (buttons & (1u32 << button)) != 0 { bits |= 1u64 << action }
+	}
+	bits
+}
+
+test "A confirms, B goes back and the d-pad moves" {
+	assert watersort_kit.handheld_actions(1u32 << 0) == 1u64 << watersort_sim.PAD_SOUTH
+	assert watersort_kit.handheld_actions(1u32 << 1) == 1u64 << watersort_sim.ESCAPE
+	assert watersort_kit.handheld_actions((1u32 << 13) | (1u32 << 6))
+		== (1u64 << watersort_sim.PAD_LEFT) | (1u64 << watersort_sim.PAD_START)
+	assert watersort_kit.handheld_actions(1u32 << 5) == 0
+}

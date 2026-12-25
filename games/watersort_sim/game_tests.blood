@@ -1,0 +1,1196 @@
+namespace watersort_sim;
+
+// Gameplay and screen tests. `Tick` stands in for the host: it holds the input
+// frame between ticks.
+
+priv const COL_RED: u8 = 1
+priv const COL_YELLOW: u8 = 2
+priv const COL_BLUE: u8 = 3
+
+priv struct Tick {
+    frame: input.InputFrame
+}
+
+priv fn new_tick() -> Tick {
+    Tick { frame: input.InputFrame.empty(0) }
+}
+
+priv fn advance(mut tick: Tick, mut g: watersort_sim.Game) {
+    watersort_sim.step(mut g, tick.frame, 1.0 / 120.0)
+    g.cues.clear()
+}
+
+priv fn hold(mut tick: Tick, action: u64, down: bool) {
+    let mask = 1u64 << action
+    tick.frame.action_bits = if down { tick.frame.action_bits | mask } else { tick.frame.action_bits & ~mask }
+}
+
+priv fn cell_at(g: watersort_sim.Game, i: u64) -> u8 {
+    g.board.cell(i / CAPACITY, i % CAPACITY)
+}
+
+priv fn height(g: watersort_sim.Game, slot: u64) -> u64 {
+    g.board.height(slot)
+}
+
+priv fn click_at(mut g: watersort_sim.Game, mut tick: Tick, at: spatial.Vec2) {
+    tick.frame.pointer_x = at.x
+    tick.frame.pointer_y = at.y
+    tick.frame.pointer_buttons = MOUSE
+    advance(mut tick, mut g)
+    tick.frame.pointer_buttons = 0
+    advance(mut tick, mut g)
+}
+
+priv fn click_slot(mut g: watersort_sim.Game, mut tick: Tick, slot: u64) {
+    click(mut g, mut tick, .Tube { slot })
+}
+
+priv fn tap_key(mut g: watersort_sim.Game, mut tick: Tick, action: u64) {
+    hold(mut tick, action, true)
+    advance(mut tick, mut g)
+    hold(mut tick, action, false)
+    advance(mut tick, mut g)
+}
+
+/// Waits for the running pour (and any queued after it) to land.
+priv fn settle(mut g: watersort_sim.Game, mut tick: Tick) {
+    for _ in 0..600 {
+        if !g.pouring { break }
+        advance(mut tick, mut g)
+    }
+    for _ in 0..6 { advance(mut tick, mut g) }
+}
+
+priv fn click(mut g: watersort_sim.Game, mut tick: Tick, widget: watersort_sim.Widget) {
+    let found = watersort_sim.rect_of(g, widget)
+    assert found is .Some
+    if found is .Some(r) { click_at(mut g, mut tick, r.center()) }
+}
+
+priv fn pour_slots(mut g: watersort_sim.Game, mut tick: Tick, from: u64, to: u64) {
+    click_slot(mut g, mut tick, from)
+    click_slot(mut g, mut tick, to)
+    settle(mut g, mut tick)
+}
+
+priv fn solution_offset(level: u64) -> u64 {
+    let offset: u64 = 0
+    for i in 0..level { offset += SOLUTION_LENGTHS[i].to_u64() }
+    offset
+}
+
+priv fn play_solution(mut g: watersort_sim.Game, mut tick: Tick, level: u64) {
+    let start = solution_offset(level)
+    for i in 0..SOLUTION_LENGTHS[level].to_u64() {
+        let packed = SOLUTION_MOVES[start + i].to_u64()
+        pour_slots(mut g, mut tick, packed / 5, packed % 5)
+    }
+}
+
+priv fn hard_solution_offset(level: u64) -> u64 {
+    let offset: u64 = 0
+    for i in 0..level { offset += HARD_SOLUTION_LENGTHS[i].to_u64() }
+    offset
+}
+
+priv fn play_hard_solution(mut g: watersort_sim.Game, mut tick: Tick, level: u64) {
+    let start = hard_solution_offset(level)
+    for i in 0..HARD_SOLUTION_LENGTHS[level].to_u64() {
+        let packed = HARD_SOLUTION_MOVES[start + i].to_u64()
+        pour_slots(mut g, mut tick, packed / 7, packed % 7)
+    }
+}
+
+/// One tube as four base-4 digits, using a relabeling of the three colours.
+priv fn tube_signature(cells: [u8; 20], slot: u64, a: u8, b: u8, c: u8) -> u64 {
+    let base = slot * CAPACITY
+    let code: u64 = 0
+    for i in 0..CAPACITY {
+        let id = cells[base + i]
+        let relabeled: u64 = match id {
+            1 => a.to_u64(),
+            2 => b.to_u64(),
+            3 => c.to_u64(),
+            _ => 0
+        }
+        code = code * 4 + relabeled
+    }
+    code
+}
+
+/// Smallest encoding over all colour renamings and tube orderings, so two
+/// boards match only if one can be turned into the other without pouring.
+priv fn canonical_signature(cells: [u8; 20]) -> u64 {
+    let best: u64 = 0xffffffffffff
+    for a in 1..=3u8 {
+        for b in 1..=3u8 {
+            for c in 1..=3u8 {
+                if a == b || a == c || b == c { continue }
+                let codes: [u64; 5] = [0; 5]
+                for slot in 0..EASY_TUBES { codes[slot] = tube_signature(cells, slot, a, b, c) }
+                for i in 1..EASY_TUBES {
+                    let key = codes[i]
+                    let j = i
+                    while j > 0 && codes[j - 1] > key {
+                        codes[j] = codes[j - 1]
+                        j -= 1
+                    }
+                    codes[j] = key
+                }
+                let sig: u64 = 0
+                for slot in 0..EASY_TUBES { sig = sig * 256 + codes[slot] }
+                if sig < best { best = sig }
+            }
+        }
+    }
+    best
+}
+
+priv fn set_tube(mut g: watersort_sim.Game, slot: u64, a: u8, b: u8, c: u8, d: u8, height: u64) {
+    g.board.set_tube(slot, watersort_sim.Tube { c0: a, c1: b, c2: c, c3: d, height })
+}
+
+test "level five starts with three mixed tubes and balanced colours" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    assert height(g, 0) == 4
+    assert height(g, 1) == 4
+    assert height(g, 2) == 4
+    assert height(g, 3) == 0
+    assert height(g, 4) == 0
+    let red: u64 = 0
+    let yellow: u64 = 0
+    let blue: u64 = 0
+    for i in 0..12u64 {
+        match cell_at(g, i) {
+            1 => red += 1,
+            2 => yellow += 1,
+            3 => blue += 1,
+            _ => {}
+        }
+    }
+    assert red == 4
+    assert yellow == 4
+    assert blue == 4
+    assert !g.board.is_solved()
+}
+
+test "pouring onto an empty tube moves the whole top run" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    pour_slots(mut g, mut tick, 2, 4)
+    assert height(g, 2) == 1
+    assert height(g, 4) == 3
+    assert g.board.cell(2, 0) == COL_BLUE
+    assert g.board.cell(4, 0) == COL_YELLOW
+    assert g.board.cell(4, 2) == COL_YELLOW
+    assert g.mode == .Playing
+}
+
+test "a pour stops at destination free space" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    // Tube 0 has three reds on top; tube 1 has one free red slot.
+    set_tube(mut g, 0, COL_BLUE, COL_RED, COL_RED, COL_RED, 4)
+    set_tube(mut g, 1, COL_YELLOW, COL_RED, COL_RED, COL_RED, 4)
+    set_tube(mut g, 1, COL_YELLOW, COL_RED, COL_RED, 0, 3)
+    set_tube(mut g, 2, 0, 0, 0, 0, 0)
+    assert g.board.pour_amount(0, 1) == 1
+    pour_slots(mut g, mut tick, 0, 1)
+    assert height(g, 0) == 3
+    assert height(g, 1) == 4
+    assert g.board.cell(1, 3) == COL_RED
+}
+
+test "invalid pours leave the board unchanged and clear selection" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    // Same colour, but tube 1 is full.
+    click_slot(mut g, mut tick, 0)
+    click_slot(mut g, mut tick, 1)
+    assert height(g, 0) == 4
+    assert height(g, 1) == 4
+    assert !g.pouring
+    // Selection was cleared, so 1 -> 3 pours two reds into the empty tube.
+    click_slot(mut g, mut tick, 1)
+    click_slot(mut g, mut tick, 3)
+    settle(mut g, mut tick)
+    assert height(g, 1) == 2
+    assert height(g, 3) == 2
+}
+
+test "mismatched colours, same tube and empty sources are rejected" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    pour_slots(mut g, mut tick, 2, 4)
+    // Tube 2 now has blue on top, tube 4 has yellow.
+    assert g.board.pour_amount(2, 4) == 0
+    assert g.board.pour_amount(0, 0) == 0
+    assert g.board.pour_amount(3, 4) == 0
+    assert height(g, 2) == 1
+    assert height(g, 4) == 3
+}
+
+test "undo restores the exact snapshot and stops at the start" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    pour_slots(mut g, mut tick, 2, 4)
+    assert g.undo.len() == 1
+    click(mut g, mut tick, .Undo)
+    assert height(g, 0) == 4
+    assert height(g, 2) == 4
+    assert height(g, 4) == 0
+    assert g.undo.len() == 0
+    // A second undo is a no-op.
+    click(mut g, mut tick, .Undo)
+    assert height(g, 2) == 4
+    assert height(g, 4) == 0
+    // Undo also works from the keyboard.
+    pour_slots(mut g, mut tick, 2, 4)
+    assert height(g, 4) == 3
+    tap_key(mut g, mut tick, KEY_U)
+    assert height(g, 2) == 4
+    assert height(g, 4) == 0
+}
+
+test "restart resets the level and clears undo" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    pour_slots(mut g, mut tick, 2, 4)
+    assert g.undo.len() == 1
+    click(mut g, mut tick, .Restart)
+    assert height(g, 0) == 4
+    assert height(g, 2) == 4
+    assert height(g, 4) == 0
+    assert g.undo.len() == 0
+    assert g.mode == .Playing
+    click(mut g, mut tick, .Undo)
+    assert height(g, 2) == 4
+    // The keyboard restart key does the same after another move.
+    pour_slots(mut g, mut tick, 2, 4)
+    tap_key(mut g, mut tick, KEY_R)
+    assert height(g, 2) == 4
+    assert height(g, 4) == 0
+    assert g.undo.len() == 0
+}
+
+test "the six-pour solution wins after the final animation" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    pour_slots(mut g, mut tick, 2, 4)
+    pour_slots(mut g, mut tick, 1, 3)
+    pour_slots(mut g, mut tick, 0, 3)
+    pour_slots(mut g, mut tick, 1, 4)
+    pour_slots(mut g, mut tick, 1, 0)
+    assert g.mode == .Playing
+    assert !g.board.is_solved()
+    click_slot(mut g, mut tick, 2)
+    click_slot(mut g, mut tick, 0)
+    assert g.pouring
+    assert g.mode == .Playing
+    settle(mut g, mut tick)
+    assert !g.pouring
+    assert g.board.is_solved()
+    assert g.mode == .Won
+}
+
+test "pad and keyboard move the cursor and pour" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    // Pad: right twice selects tube 2, then move to tube 4 and pour.
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    assert g.cursor == 2
+    tap_key(mut g, mut tick, PAD_SOUTH)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    assert g.cursor == 4
+    // Cursor wraps around at both ends.
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    assert g.cursor == 0
+    tap_key(mut g, mut tick, PAD_LEFT)
+    assert g.cursor == 4
+    tap_key(mut g, mut tick, PAD_EAST)
+    settle(mut g, mut tick)
+    assert height(g, 2) == 1
+    assert height(g, 4) == 3
+
+    // Keyboard path on a fresh level: restart resets the cursor to 0.
+    tap_key(mut g, mut tick, KEY_R)
+    assert g.cursor == 0
+    tap_key(mut g, mut tick, RIGHT)
+    tap_key(mut g, mut tick, RIGHT)
+    assert g.cursor == 2
+    tap_key(mut g, mut tick, SPACE)
+    tap_key(mut g, mut tick, RIGHT)
+    tap_key(mut g, mut tick, RIGHT)
+    assert g.cursor == 4
+    tap_key(mut g, mut tick, ENTER)
+    settle(mut g, mut tick)
+    assert height(g, 2) == 1
+    assert height(g, 4) == 3
+}
+
+test "stick moves the cursor one step per push" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    tick.frame.axis_x = 1.0
+    advance(mut tick, mut g)
+    assert g.cursor == 1
+    advance(mut tick, mut g)
+    assert g.cursor == 1
+    tick.frame.axis_x = 0.0
+    advance(mut tick, mut g)
+    tick.frame.axis_x = -1.0
+    advance(mut tick, mut g)
+    assert g.cursor == 0
+}
+
+test "clicks during a pour are remembered and speed it up" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    click_slot(mut g, mut tick, 2)
+    click_slot(mut g, mut tick, 4)
+    assert g.pouring
+    // The next move, made while the first is still in the air.
+    click_slot(mut g, mut tick, 1)
+    click_slot(mut g, mut tick, 3)
+    assert g.pour.speed > 1.0
+    assert g.undo.len() == 1
+    settle(mut g, mut tick)
+    assert !g.pouring
+    assert height(g, 2) == 1
+    assert height(g, 1) == 2
+    assert height(g, 3) == 2
+    assert g.undo.len() == 2
+}
+
+test "a handheld pad alone can solve the level" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    // 2 -> 4
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_SOUTH)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_SOUTH)
+    settle(mut g, mut tick)
+    // 1 -> 3
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_EAST)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_SOUTH)
+    settle(mut g, mut tick)
+    // 0 -> 3
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_SOUTH)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_EAST)
+    settle(mut g, mut tick)
+    // 1 -> 4
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_SOUTH)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_SOUTH)
+    settle(mut g, mut tick)
+    // 1 -> 0
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_SOUTH)
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_SOUTH)
+    settle(mut g, mut tick)
+    // 2 -> 0
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, PAD_SOUTH)
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_LEFT)
+    tap_key(mut g, mut tick, PAD_EAST)
+    settle(mut g, mut tick)
+    assert g.mode == .Won
+    assert g.board.is_solved()
+}
+
+test "fifty easy levels are valid, balanced and distinct" {
+    assert LEVEL_COUNT == 50
+    let signatures: [u64; 50] = [0; 50]
+    for level in 0..LEVEL_COUNT {
+        let g = watersort_sim.new_game_at(.Easy, level)
+        assert g.level == level
+        assert g.mode == .Playing
+        assert g.undo.len() == 0
+        let counts: [u64; 4] = [0; 4]
+        for i in 0..20u64 {
+            let color = cell_at(g, i).to_u64()
+            assert color <= 3
+            counts[color] += 1
+        }
+        assert counts[0] == 8
+        assert counts[1] == 4
+        assert counts[2] == 4
+        assert counts[3] == 4
+        for slot in 0..3u64 {
+            assert height(g, slot) == CAPACITY
+            let base = slot * CAPACITY
+            let first = cell_at(g, base)
+            assert first != 0
+            // No tube starts finished: every one of the three is mixed.
+            assert cell_at(g, base + 1) != first
+                || cell_at(g, base + 2) != first || cell_at(g, base + 3) != first
+        }
+        for slot in 3..5u64 { assert height(g, slot) == 0 }
+        let easy_cells: [u8; 20] = [0; 20]
+        for i in 0..20u64 { easy_cells[i] = cell_at(g, i) }
+        let sig = canonical_signature(easy_cells)
+        for other in 0..level { assert signatures[other] != sig }
+        signatures[level] = sig
+    }
+}
+
+test "every easy level is solved by its stored shortest solution" {
+    let offset: u64 = 0
+    let previous: u64 = 4
+    for level in 0..LEVEL_COUNT {
+        let len = SOLUTION_LENGTHS[level].to_u64()
+        // Shortest lengths rise gently from 4 to 11 pours.
+        assert len >= previous
+        assert len <= 11
+        previous = len
+        assert offset == solution_offset(level)
+        let g = watersort_sim.new_game_at(.Easy, level)
+        let tick = new_tick()
+        for step in 0..len {
+            let packed = SOLUTION_MOVES[offset + step].to_u64()
+            let from = packed / 5
+            let to = packed % 5
+            assert g.board.pour_amount(from, to) > 0
+            pour_slots(mut g, mut tick, from, to)
+        }
+        assert g.mode == .Won
+        assert g.board.is_solved()
+        offset += len
+    }
+    assert offset == SOLUTION_MOVES.len()
+}
+
+test "winning advances to the next level, and level 50 loops to level 1" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    play_solution(mut g, mut tick, 4)
+    assert g.mode == .Won
+    // Still locked right after the win.
+    click(mut g, mut tick, .Next)
+    assert g.mode == .Won
+    assert g.level == 4
+    for _ in 0..70 { advance(mut tick, mut g) }
+    click(mut g, mut tick, .Next)
+    assert g.mode == .Playing
+    assert g.level == 5
+    assert height(g, 0) == 4
+    assert height(g, 1) == 4
+    assert height(g, 2) == 4
+    assert height(g, 3) == 0
+    assert height(g, 4) == 0
+    assert g.cursor == 0
+    assert g.undo.len() == 0
+    // Level 6 starts with its own board, not a copy of level 5.
+    assert cell_at(g, 0) == 2
+    assert cell_at(g, 4) == 3
+    assert cell_at(g, 5) == 3
+
+    // Restart keeps the player on the current level.
+    let first = SOLUTION_MOVES[solution_offset(5)].to_u64()
+    assert g.board.pour_amount(first / 5, first % 5) > 0
+    pour_slots(mut g, mut tick, first / 5, first % 5)
+    assert g.undo.len() == 1
+    tap_key(mut g, mut tick, KEY_Y)
+    assert g.level == 5
+    assert cell_at(g, 0) == 2
+    assert height(g, 2) == 4
+    assert g.undo.len() == 0
+
+    // Solving level 50 and confirming starts a fresh run at level 1.
+    let fin = watersort_sim.new_game_at(.Easy, LEVEL_COUNT - 1)
+    let tick2 = new_tick()
+    play_solution(mut fin, mut tick2, LEVEL_COUNT - 1)
+    assert fin.mode == .Won
+    for _ in 0..70 { advance(mut tick2, mut fin) }
+    tap_key(mut fin, mut tick2, PAD_SOUTH)
+    assert fin.mode == .Playing
+    assert fin.level == 0
+    assert cell_at(fin, 0) == 3
+    assert height(fin, 2) == 4
+    assert fin.undo.len() == 0
+}
+
+test "hold right repeats the cursor" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    hold(mut tick, PAD_RIGHT, true)
+    advance(mut tick, mut g)
+    assert g.cursor == 1
+    // One repeat lands on tube 2, and it can keep wrapping from there.
+    for _ in 0..49 { advance(mut tick, mut g) }
+    assert g.cursor == 2
+    hold(mut tick, PAD_RIGHT, false)
+    advance(mut tick, mut g)
+}
+
+test "X undoes and Y restarts" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    pour_slots(mut g, mut tick, 2, 4)
+    tap_key(mut g, mut tick, KEY_X)
+    assert height(g, 2) == 4
+    assert height(g, 4) == 0
+    pour_slots(mut g, mut tick, 2, 4)
+    tap_key(mut g, mut tick, KEY_Y)
+    assert height(g, 2) == 4
+    assert height(g, 4) == 0
+}
+
+test "handheld pause, resume, restart, menu and start+select" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    // Start pauses without restarting the board.
+    pour_slots(mut g, mut tick, 2, 4)
+    tap_key(mut g, mut tick, PAD_START)
+    assert g.mode == .Paused
+    assert height(g, 2) == 1
+    assert height(g, 4) == 3
+    let frozen = g.age
+    for _ in 0..30 { advance(mut tick, mut g) }
+    assert g.age == frozen
+    assert g.mode == .Paused
+    // A / South resumes.
+    tap_key(mut g, mut tick, PAD_SOUTH)
+    assert g.mode == .Playing
+    // Select pauses; Y from the pause overlay restarts the level.
+    tap_key(mut g, mut tick, PAD_SELECT)
+    assert g.mode == .Paused
+    tap_key(mut g, mut tick, PAD_NORTH)
+    assert g.mode == .Playing
+    assert height(g, 2) == 4
+    assert height(g, 4) == 0
+    // Select pauses; Select again leaves for the menu.
+    tap_key(mut g, mut tick, PAD_SELECT)
+    assert g.mode == .Paused
+    tap_key(mut g, mut tick, PAD_SELECT)
+    assert g.mode == .Menu
+    assert !g.quit
+    assert g.difficulty == .Easy
+    // Starting Easy from the menu begins at level 1.
+    tap_key(mut g, mut tick, PAD_SOUTH)
+    assert g.mode == .Playing
+    assert g.level == 0
+    assert height(g, 2) == 4
+    assert height(g, 4) == 0
+
+    // Start + Select quits at once, even while playing or pouring.
+    let g2 = watersort_sim.new_game_at(.Easy, 4)
+    let tick2 = new_tick()
+    pour_slots(mut g2, mut tick2, 2, 4)
+    hold(mut tick2, PAD_START, true)
+    hold(mut tick2, PAD_SELECT, true)
+    advance(mut tick2, mut g2)
+    assert g2.quit
+}
+
+test "pause button, Escape and the main menu" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    click(mut g, mut tick, .Pause)
+    assert g.mode == .Paused
+    click(mut g, mut tick, .Home)
+    assert g.mode == .Menu
+    assert !g.quit
+    tap_key(mut g, mut tick, ESCAPE)
+    assert g.quit
+
+    let g2 = watersort_sim.new_game_at(.Easy, 4)
+    let tick2 = new_tick()
+    // Escape puts a lifted tube down first, then pauses, then resumes.
+    click_slot(mut g2, mut tick2, 0)
+    tap_key(mut g2, mut tick2, ESCAPE)
+    assert g2.selected is .None
+    assert g2.mode == .Playing
+    tap_key(mut g2, mut tick2, ESCAPE)
+    assert g2.mode == .Paused
+    tap_key(mut g2, mut tick2, ESCAPE)
+    assert g2.mode == .Playing
+    click(mut g2, mut tick2, .Pause)
+    click(mut g2, mut tick2, .Home)
+    click(mut g2, mut tick2, .Quit)
+    assert g2.quit
+}
+
+test "menu selects Easy or Hard with pad, keyboard, stick and mouse" {
+    let g = watersort_sim.new_game()
+    assert g.mode == .Menu
+    assert g.difficulty == .Easy
+    let tick = new_tick()
+    tap_key(mut g, mut tick, RIGHT)
+    assert g.difficulty == .Hard
+    tap_key(mut g, mut tick, LEFT)
+    assert g.difficulty == .Easy
+    // Holding the stick across the threshold selects once, without bouncing.
+    tick.frame.axis_x = 1.0
+    advance(mut tick, mut g)
+    advance(mut tick, mut g)
+    assert g.difficulty == .Hard
+    tick.frame.axis_x = -1.0
+    advance(mut tick, mut g)
+    advance(mut tick, mut g)
+    assert g.difficulty == .Easy
+    tick.frame.axis_x = 0.0
+    advance(mut tick, mut g)
+    // Keyboard confirm starts the highlighted mode.
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    tap_key(mut g, mut tick, SPACE)
+    assert g.mode == .Playing
+    assert g.difficulty == .Hard
+    assert g.level == 0
+    assert height(g, 0) == 4
+    assert height(g, 4) == 4
+    assert height(g, 5) == 0
+    assert height(g, 6) == 0
+
+    // Clicking a card selects and starts it directly.
+    let g2 = watersort_sim.new_game()
+    let tick2 = new_tick()
+    click(mut g2, mut tick2, .Card { difficulty: .Easy })
+    assert g2.mode == .Playing
+    assert g2.difficulty == .Easy
+    assert g2.level == 0
+    assert height(g2, 2) == 4
+
+    let g3 = watersort_sim.new_game()
+    let tick3 = new_tick()
+    click(mut g3, mut tick3, .Card { difficulty: .Hard })
+    assert g3.mode == .Playing
+    assert g3.difficulty == .Hard
+    assert g3.level == 0
+    assert cell_at(g3, 0) == 4
+    // A click on the gap between cards does nothing.
+    let g4 = watersort_sim.new_game()
+    let tick4 = new_tick()
+    click_at(mut g4, mut tick4, spatial.Vec2.new(640.0, 450.0))
+    assert g4.mode == .Menu
+    // Escape quits from the menu.
+    tap_key(mut g4, mut tick4, ESCAPE)
+    assert g4.quit
+}
+
+test "ten hard levels use seven tubes and five balanced colours" {
+    assert HARD_LEVEL_COUNT == 10
+    assert EASY_TUBES == 5
+    assert HARD_TUBES == 7
+    let previous: u64 = 0
+    for level in 0..HARD_LEVEL_COUNT {
+        let g = watersort_sim.new_game_at(.Hard, level)
+        assert g.mode == .Playing
+        assert g.difficulty == .Hard
+        assert g.level == level
+        assert g.board.count() == 7
+        assert g.undo.len() == 0
+        assert !g.board.is_solved()
+        let counts: [u64; 6] = [0; 6]
+        for i in 0..28u64 { counts[cell_at(g, i).to_u64()] += 1 }
+        // Two empty tubes leave 8 empty cell slots; each colour has four units.
+        assert counts[0] == 8
+        assert counts[1] == 4
+        assert counts[2] == 4
+        assert counts[3] == 4
+        assert counts[4] == 4
+        assert counts[5] == 4
+        for slot in 0..5u64 {
+            assert height(g, slot) == CAPACITY
+            let base = slot * CAPACITY
+            let first = cell_at(g, base)
+            assert first != 0
+            assert cell_at(g, base + 1) != first
+                || cell_at(g, base + 2) != first || cell_at(g, base + 3) != first
+        }
+        assert height(g, 5) == 0
+        assert height(g, 6) == 0
+        let len = HARD_SOLUTION_LENGTHS[level].to_u64()
+        assert len >= previous
+        assert len >= 13u64 && len <= 18u64
+        previous = len
+        for other in 0..level {
+            let other_cells = hard_level_cells(other)
+            let same: bool = true
+            for i in 0..28u64 {
+                if cell_at(g, i) != other_cells[i] { same = false }
+            }
+            assert !same
+        }
+    }
+}
+
+test "every hard level is solved by its stored shortest solution" {
+    assert HARD_SOLUTION_LENGTHS.len() == HARD_LEVEL_COUNT
+    let offset: u64 = 0
+    for level in 0..HARD_LEVEL_COUNT {
+        let len = HARD_SOLUTION_LENGTHS[level].to_u64()
+        assert offset == hard_solution_offset(level)
+        let g = watersort_sim.new_game_at(.Hard, level)
+        let tick = new_tick()
+        for step in 0..len {
+            let packed = HARD_SOLUTION_MOVES[offset + step].to_u64()
+            let from = packed / 7
+            let to = packed % 7
+            assert from < 7 && to < 7
+            assert g.board.pour_amount(from, to) > 0
+            pour_slots(mut g, mut tick, from, to)
+            if step + 1 < len { assert g.mode == .Playing }
+        }
+        assert g.mode == .Won
+        assert g.board.is_solved()
+        assert g.hard_cleared == (level + 1 == HARD_LEVEL_COUNT)
+        offset += len
+    }
+    assert offset == HARD_SOLUTION_MOVES.len()
+}
+
+test "hard wins advance through the ladder and the last returns to menu" {
+    let g = watersort_sim.new_game_at(.Hard, 0)
+    let tick = new_tick()
+    play_hard_solution(mut g, mut tick, 0)
+    assert g.mode == .Won
+    assert g.level == 0
+    assert !g.hard_cleared
+    // Locked briefly, then confirm advances to Hard level 2.
+    click(mut g, mut tick, .Next)
+    assert g.mode == .Won
+    for _ in 0..70 { advance(mut tick, mut g) }
+    click(mut g, mut tick, .Next)
+    assert g.mode == .Playing
+    assert g.difficulty == .Hard
+    assert g.level == 1
+    assert height(g, 0) == 4
+    assert height(g, 4) == 4
+    assert height(g, 5) == 0
+    assert height(g, 6) == 0
+    assert g.undo.len() == 0
+    assert g.cursor == 0
+    assert cell_at(g, 0) == 4
+    assert cell_at(g, 4) == 3
+
+    // Solving the tenth Hard level marks the mode cleared and returns to menu.
+    let fin = watersort_sim.new_game_at(.Hard, HARD_LEVEL_COUNT - 1)
+    let tick2 = new_tick()
+    play_hard_solution(mut fin, mut tick2, HARD_LEVEL_COUNT - 1)
+    assert fin.mode == .Won
+    assert fin.hard_cleared
+    assert fin.board.is_solved()
+    for _ in 0..70 { advance(mut tick2, mut fin) }
+    tap_key(mut fin, mut tick2, PAD_SOUTH)
+    assert fin.mode == .Menu
+    assert fin.difficulty == .Hard
+    assert fin.hard_cleared
+    // Starting Hard again resets to level 1 and clears history.
+    tap_key(mut fin, mut tick2, SPACE)
+    assert fin.mode == .Playing
+    assert fin.difficulty == .Hard
+    assert fin.level == 0
+    assert height(fin, 0) == 4
+    assert height(fin, 4) == 4
+    assert height(fin, 5) == 0
+    assert cell_at(fin, 0) == 4
+    assert fin.undo.len() == 0
+}
+
+test "hard undo, restart, back and pause keep the hard board" {
+    let g = watersort_sim.new_game_at(.Hard, 0)
+    let tick = new_tick()
+    let first = HARD_SOLUTION_MOVES[0].to_u64()
+    let from = first / 7
+    let to = first % 7
+    assert from == 0 && to == 5
+    pour_slots(mut g, mut tick, from, to)
+    assert g.undo.len() == 1
+    assert cell_at(g, 0) == 4
+    assert height(g, 0) == 3
+    assert height(g, 5) == 1
+    // Undo restores the hard start.
+    tap_key(mut g, mut tick, KEY_X)
+    assert cell_at(g, 0) == 4
+    assert height(g, 0) == 4
+    assert height(g, 4) == 4
+    assert height(g, 5) == 0
+    assert g.undo.len() == 0
+    // Restart keeps Hard mode rather than hopping to Easy.
+    pour_slots(mut g, mut tick, from, to)
+    tap_key(mut g, mut tick, KEY_R)
+    assert g.difficulty == .Hard
+    assert g.level == 0
+    assert height(g, 0) == 4
+    assert height(g, 1) == 4
+    assert height(g, 4) == 4
+    assert height(g, 5) == 0
+    assert g.undo.len() == 0
+    // Pause freezes the hard board; Select leaves for the menu.
+    tap_key(mut g, mut tick, PAD_START)
+    assert g.mode == .Paused
+    tap_key(mut g, mut tick, PAD_SELECT)
+    assert g.mode == .Menu
+    assert g.difficulty == .Hard
+}
+
+test "hard cursor wraps across all seven tubes" {
+    let g = watersort_sim.new_game_at(.Hard, 0)
+    let tick = new_tick()
+    tap_key(mut g, mut tick, PAD_LEFT)
+    assert g.cursor == 6
+    tap_key(mut g, mut tick, PAD_RIGHT)
+    assert g.cursor == 0
+    for _ in 0..6 { tap_key(mut g, mut tick, PAD_RIGHT) }
+    assert g.cursor == 6
+}
+
+test "saves survive a round trip and ignore damage" {
+    let s = watersort_sim.Save {}
+    s.easy[0] = 3
+    s.easy[49] = 1
+    s.hard[9] = 2
+    s.music = false
+    s.motion = false
+    let back = watersort_sim.Save.decode(s.encode())
+    assert back.easy[0] == 3 && back.easy[49] == 1 && back.hard[9] == 2
+    assert !back.music && back.sound && !back.motion
+
+    let junk = watersort_sim.Save.decode("easy 9x3\nnonsense\nsound\n")
+    assert junk.easy[0] == 0 && junk.easy[2] == 3
+    assert junk.sound && junk.music
+}
+
+test "wins keep the best star count and the title card resumes there" {
+    assert watersort_sim.stars_for(6, 6) == 3
+    assert watersort_sim.stars_for(9, 6) == 2
+    assert watersort_sim.stars_for(10, 6) == 1
+
+    let g = watersort_sim.new_game_at(.Easy, 0)
+    let tick = new_tick()
+    play_solution(mut g, mut tick, 0)
+    assert g.mode == .Won
+    assert g.save.easy[0] == 3
+    assert g.dirty
+    g.save.record(.Easy, 0, 1u8)
+    assert g.save.easy[0] == 3
+
+    tap_key(mut g, mut tick, PAD_SELECT)
+    assert g.mode == .Menu
+    click(mut g, mut tick, .Card { difficulty: .Easy })
+    assert g.level == 1
+}
+
+test "level select opens any level and navigates its grid" {
+    let g = watersort_sim.new_game()
+    let tick = new_tick()
+    click(mut g, mut tick, .LevelSelect)
+    assert g.mode == .Levels
+    assert g.focus == .Cell { index: 0 }
+    tap_key(mut g, mut tick, DOWN)
+    assert g.focus == .Cell { index: 10 }
+    tap_key(mut g, mut tick, LEFT)
+    assert g.focus == .Cell { index: 19 }
+    tap_key(mut g, mut tick, ENTER)
+    assert g.mode == .Playing
+    assert g.level == 19
+
+    click(mut g, mut tick, .Pause)
+    click(mut g, mut tick, .Levels)
+    click(mut g, mut tick, .Tab { difficulty: .Hard })
+    click(mut g, mut tick, .Cell { index: 6 })
+    assert g.difficulty == .Hard && g.level == 6
+    assert g.board.count() == 7
+
+    click(mut g, mut tick, .Pause)
+    click(mut g, mut tick, .Levels)
+    tap_key(mut g, mut tick, ESCAPE)
+    assert g.mode == .Menu
+}
+
+test "settings toggle, persist and mute effects" {
+    let g = watersort_sim.new_game()
+    let tick = new_tick()
+    click(mut g, mut tick, .Settings)
+    assert g.mode == .Settings
+    click(mut g, mut tick, .Sound)
+    click(mut g, mut tick, .Motion)
+    assert !g.save.sound && !g.save.motion && g.dirty
+    click(mut g, mut tick, .Back)
+    assert g.mode == .Menu
+
+    click(mut g, mut tick, .Card { difficulty: .Easy })
+    g.cues.clear()
+    watersort_sim.step(mut g, input.InputFrame.empty(0), 1.0 / 120.0)
+    let frame = input.InputFrame.empty(0)
+    frame.action_bits = 1u64 << SPACE
+    watersort_sim.step(mut g, frame, 1.0 / 120.0)
+    assert g.selected is .Some
+    for i in 0..g.cues.len() { assert !(g.cues[i] is .Effect { .. }) }
+
+    // Settings opened from the pause menu return to it.
+    click(mut g, mut tick, .Pause)
+    click(mut g, mut tick, .Settings)
+    tap_key(mut g, mut tick, ESCAPE)
+    assert g.mode == .Paused
+}
+
+test "liquid levels hold the right area at any tilt" {
+    let hw = TUBE_HW
+    let hh = TUBE_HH
+    let unit = watersort_sim.unit_area(hw, hh, TUBE_WALL)
+    for angle in [0.0f32, 0.6, 1.2, -1.2] {
+        let outline = watersort_sim.tube_outline(spatial.Vec2.new(300.0, 300.0), angle, hw, hh, TUBE_WALL)
+        for units in 1..=4u64 {
+            let area = units.to_f32() * unit
+            let level = watersort_sim.level_for_area(outline, area)
+            assert std.f32.abs(watersort_sim.area_below(outline, level) - area) < 20.0
+        }
+    }
+}
+
+test "an emptier tube tilts further to pour" {
+    let lip = spatial.Vec2.new(500.0, 200.0)
+    let last: f32 = 0.0
+    for units in [4.0f32, 3.0, 2.0, 1.0] {
+        let tilt = watersort_sim.pour_tilt(lip, 1.0, units)
+        assert tilt > last
+        assert tilt <= MAX_TILT
+        assert watersort_sim.pour_tilt(lip, -1.0, units) < 0.0
+        last = tilt
+    }
+}
+
+test "every screen draws within the renderer's capacity" {
+    let g = watersort_sim.new_game()
+    let tick = new_tick()
+    let view = watersort_sim.rect(0.0, 0.0, WIDTH, HEIGHT)
+    let check = 0u64
+    for scene in 0..6u64 {
+        if scene == 1 { click(mut g, mut tick, .LevelSelect) }
+        if scene == 2 {
+            tap_key(mut g, mut tick, ESCAPE)
+            click(mut g, mut tick, .Settings)
+        }
+        if scene == 3 {
+            tap_key(mut g, mut tick, ESCAPE)
+            click(mut g, mut tick, .Card { difficulty: .Hard })
+            click_slot(mut g, mut tick, 0)
+            click_slot(mut g, mut tick, 5)
+            for _ in 0..50 { advance(mut tick, mut g) }
+        }
+        if scene == 4 {
+            settle(mut g, mut tick)
+            click(mut g, mut tick, .Pause)
+        }
+        if scene == 5 {
+            g = watersort_sim.new_game_at(.Easy, 4)
+            play_solution(mut g, mut tick, 4)
+            for _ in 0..90 { advance(mut tick, mut g) }
+        }
+        let c = watersort_sim.Canvas.new(watersort_sim.Metrics.fixed(0.55), view)
+        watersort_sim.paint(g, mut c)
+        assert c.prims.len() > 40
+        assert c.prims.len() < 4000
+        check += 1
+    }
+    assert check == 6
+}
+
+priv fn tall_game(difficulty: watersort_sim.Difficulty) -> watersort_sim.Game {
+    let g = watersort_sim.new_game_at(difficulty, 0)
+    watersort_sim.set_tall(mut g, true)
+    g
+}
+
+/// Every widget is inside the design and no two overlap.
+priv fn check_widgets(g: watersort_sim.Game) {
+    let size = watersort_sim.design_size(g.tall)
+    let list = watersort_sim.buttons(g)
+    assert list.len() > 0
+    for i in 0..list.len() {
+        let a = list[i].rect
+        assert a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= size.x && a.y + a.h <= size.y
+        for j in i + 1..list.len() {
+            let b = list[j].rect
+            assert a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+        }
+    }
+}
+
+test "both layouts keep every widget on screen and apart" {
+    for tall in [false, true] {
+        let g = watersort_sim.new_game()
+        watersort_sim.set_tall(mut g, tall)
+        let tick = new_tick()
+        check_widgets(g)
+        click(mut g, mut tick, .LevelSelect)
+        check_widgets(g)
+        click(mut g, mut tick, .Tab { difficulty: .Hard })
+        check_widgets(g)
+        click(mut g, mut tick, .Back)
+        click(mut g, mut tick, .Settings)
+        check_widgets(g)
+        click(mut g, mut tick, .Back)
+        click(mut g, mut tick, .Card { difficulty: .Hard })
+        check_widgets(g)
+        click(mut g, mut tick, .Pause)
+        check_widgets(g)
+
+        let won = watersort_sim.new_game_at(.Easy, 4)
+        watersort_sim.set_tall(mut won, tall)
+        play_solution(mut won, mut tick, 4)
+        assert won.mode == .Won
+        check_widgets(won)
+    }
+}
+
+test "a pouring tube stays on a tall screen" {
+    let hw = TUBE_HW
+    let hh = TUBE_HH
+    for difficulty in [watersort_sim.Difficulty.Easy, watersort_sim.Difficulty.Hard] {
+        let g = tall_game(difficulty)
+        for from in 0..g.board.count() {
+            for to in 0..g.board.count() {
+                if from == to { continue }
+                let side = watersort_sim.pour_side(g, from, to)
+                let target = watersort_sim.tube_center(g, to)
+                let lip = spatial.Vec2.new(target.x - side * 4.0, target.y - hh - 34.0)
+                for units in [1.0f32, 2.0, 3.0, 4.0] {
+                    let tilt = watersort_sim.pour_tilt(lip, side, units)
+                    let center = watersort_sim.center_for_lip(lip, tilt, hw, hh)
+                    let outline = watersort_sim.tube_outline(center, tilt, hw, hh, TUBE_WALL)
+                    for p in outline { assert p.x >= 0.0 && p.x <= watersort_sim.TALL_WIDTH }
+                }
+            }
+        }
+    }
+}
+
+test "turning the screen mid-level keeps the board and the taps" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    click_slot(mut g, mut tick, 2)
+    click_slot(mut g, mut tick, 4)
+    watersort_sim.set_tall(mut g, true)
+    settle(mut g, mut tick)
+    assert height(g, 2) == 1
+    assert g.undo.len() == 1
+    // A tube in the lower row of the tall layout.
+    click_slot(mut g, mut tick, 3)
+    assert g.cursor == 3
+    watersort_sim.set_tall(mut g, false)
+    assert g.undo.len() == 1
+    click_slot(mut g, mut tick, 0)
+    assert g.cursor == 0
+}
+
+test "up and down move between the rows of a tall board" {
+    let g = tall_game(.Hard)
+    let tick = new_tick()
+    tap_key(mut g, mut tick, DOWN)
+    assert g.cursor == 4
+    tap_key(mut g, mut tick, UP)
+    assert g.cursor == 0
+    tap_key(mut g, mut tick, LEFT)
+    assert g.cursor == 6
+}
+
+/// One tick with the pointer at a widget's middle, moved `dx` sideways.
+priv fn point_at(mut g: watersort_sim.Game, mut tick: Tick, widget: watersort_sim.Widget, dx: f32, down: bool) {
+    let found = watersort_sim.rect_of(g, widget)
+    assert found is .Some
+    let .Some(r) = found else { return }
+    tick.frame.pointer_x = r.center().x + dx
+    tick.frame.pointer_y = r.center().y
+    tick.frame.pointer_buttons = if down { MOUSE } else { 0u8 }
+    advance(mut tick, mut g)
+}
+
+test "widgets act on release, and sliding off cancels" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    point_at(mut g, mut tick, .Tube { slot: 2 }, 0.0, true)
+    point_at(mut g, mut tick, .Tube { slot: 2 }, 0.0, true)
+    assert g.selected is .None
+    point_at(mut g, mut tick, .Tube { slot: 2 }, 0.0, false)
+    assert g.selected is .Some
+
+    // Down on Pause, up somewhere else.
+    point_at(mut g, mut tick, .Pause, 0.0, true)
+    point_at(mut g, mut tick, .Pause, 200.0, true)
+    point_at(mut g, mut tick, .Pause, 200.0, false)
+    assert g.mode == .Playing
+
+    // Down elsewhere, up on Pause.
+    point_at(mut g, mut tick, .Pause, 200.0, true)
+    point_at(mut g, mut tick, .Pause, 0.0, true)
+    point_at(mut g, mut tick, .Pause, 0.0, false)
+    assert g.mode == .Playing
+}
+
+test "a finger held through a screen change does nothing there" {
+    let g = watersort_sim.new_game_at(.Easy, 4)
+    let tick = new_tick()
+    point_at(mut g, mut tick, .Tube { slot: 0 }, 0.0, true)
+    watersort_sim.set_tall(mut g, true)
+    point_at(mut g, mut tick, .Tube { slot: 0 }, 0.0, false)
+    assert g.selected is .None
+}
+
+test "arrows, OK and Back alone reach Undo, Restart and Pause" {
+    for tall in [false, true] {
+        let g = watersort_sim.new_game_at(.Easy, 4)
+        watersort_sim.set_tall(mut g, tall)
+        let tick = new_tick()
+        // Pour tube 2 into tube 4 with the arrows.
+        tap_key(mut g, mut tick, RIGHT)
+        tap_key(mut g, mut tick, RIGHT)
+        tap_key(mut g, mut tick, ENTER)
+        tap_key(mut g, mut tick, RIGHT)
+        tap_key(mut g, mut tick, RIGHT)
+        tap_key(mut g, mut tick, ENTER)
+        settle(mut g, mut tick)
+        assert g.undo.len() == 1
+
+        // Down to the buttons: the cursor is on the right or in the lower row.
+        tap_key(mut g, mut tick, DOWN)
+        assert g.focus == .Undo || g.focus == .Restart
+        if g.focus != .Undo { tap_key(mut g, mut tick, LEFT) }
+        assert g.focus == .Undo
+        tap_key(mut g, mut tick, ENTER)
+        assert g.undo.len() == 0
+        assert g.focus == .Undo
+        tap_key(mut g, mut tick, RIGHT)
+        assert g.focus == .Restart
+
+        tap_key(mut g, mut tick, UP)
+        assert g.focus == .Tube { slot: 4 }
+        // Up from the top row is Pause.
+        tap_key(mut g, mut tick, UP)
+        if tall && g.focus != .Pause { tap_key(mut g, mut tick, UP) }
+        assert g.focus == .Pause
+        tap_key(mut g, mut tick, ENTER)
+        assert g.mode == .Paused
+        tap_key(mut g, mut tick, ESCAPE)
+        assert g.mode == .Playing
+        assert !(g.focus == .Pause)
+    }
+}

@@ -1,0 +1,119 @@
+namespace watersort_kit;
+
+// Turns a queue of Android touch, key and stick events into one `InputFrame`
+// per tick. A tick takes at most one press or release, so a tap shorter than a
+// tick is still seen.
+
+pub const watersort_kit.TOUCH_DOWN: u32 = 1
+pub const watersort_kit.TOUCH_MOVE: u32 = 2
+pub const watersort_kit.TOUCH_UP: u32 = 3
+pub const watersort_kit.KEY_DOWN: u32 = 4
+pub const watersort_kit.KEY_UP: u32 = 5
+pub const watersort_kit.STICK: u32 = 6
+/// The system took the gesture over, so the press must not act.
+pub const watersort_kit.TOUCH_CANCEL: u32 = 7
+
+/// Where the pointer goes once no finger is down, so nothing stays highlighted.
+priv const AWAY: f32 = -10000.0
+
+@derive(Copy)
+pub struct watersort_kit.Touch {
+	bits: u64 = 0
+	x: f32 = 0.0
+	y: f32 = 0.0
+	down: bool = false
+	present: bool = false
+	lifted: bool = false
+	stick_x: f32 = 0.0
+	stick_y: f32 = 0.0
+}
+
+/// `android.view.KeyEvent` key codes.
+pub fn watersort_kit.android_action(code: u32) -> Option<u64> {
+	match code {
+		21u32 => .Some(watersort_sim.LEFT),
+		22u32 => .Some(watersort_sim.RIGHT),
+		19u32 => .Some(watersort_sim.UP),
+		20u32 => .Some(watersort_sim.DOWN),
+		29u32 => .Some(watersort_sim.KEY_A),
+		32u32 => .Some(watersort_sim.KEY_D),
+		51u32 => .Some(watersort_sim.KEY_W),
+		47u32 => .Some(watersort_sim.KEY_S),
+		62u32 => .Some(watersort_sim.SPACE),
+		23u32 => .Some(watersort_sim.ENTER),
+		66u32 => .Some(watersort_sim.ENTER),
+		// The system Back button and Escape.
+		4u32 => .Some(watersort_sim.ESCAPE),
+		111u32 => .Some(watersort_sim.ESCAPE),
+		44u32 => .Some(watersort_sim.KEY_P),
+		54u32 => .Some(watersort_sim.KEY_Z),
+		49u32 => .Some(watersort_sim.KEY_U),
+		52u32 => .Some(watersort_sim.KEY_X),
+		67u32 => .Some(watersort_sim.BACKSPACE),
+		46u32 => .Some(watersort_sim.KEY_R),
+		53u32 => .Some(watersort_sim.KEY_Y),
+		96u32 => .Some(watersort_sim.PAD_SOUTH),
+		97u32 => .Some(watersort_sim.PAD_EAST),
+		99u32 => .Some(watersort_sim.PAD_WEST),
+		100u32 => .Some(watersort_sim.PAD_NORTH),
+		102u32 => .Some(watersort_sim.PAD_LB),
+		103u32 => .Some(watersort_sim.PAD_RB),
+		108u32 => .Some(watersort_sim.PAD_START),
+		109u32 => .Some(watersort_sim.PAD_SELECT),
+		_ => .None,
+	}
+}
+
+/// Call before reading a tick's events.
+pub fn watersort_kit.Touch.begin_tick(mut t: watersort_kit.Touch) {
+	// The release was delivered last tick.
+	if t.lifted && !t.down { t.present = false }
+	t.lifted = false
+}
+
+/// Applies one event and returns whether this tick should stop reading.
+pub fn watersort_kit.Touch.apply(mut t: watersort_kit.Touch, kind: u32, x: f32, y: f32, code: u32) -> bool {
+	if kind == watersort_kit.TOUCH_DOWN || kind == watersort_kit.TOUCH_MOVE {
+		t.x = x
+		t.y = y
+		if kind == watersort_kit.TOUCH_MOVE { return false }
+		t.down = true
+		t.present = true
+		return true
+	}
+	if kind == watersort_kit.TOUCH_CANCEL {
+		t.down = false
+		t.present = false
+		return true
+	}
+	if kind == watersort_kit.TOUCH_UP {
+		// The release acts on whatever is under the finger as it leaves.
+		t.x = x
+		t.y = y
+		t.down = false
+		t.lifted = true
+		return true
+	}
+	if kind == watersort_kit.STICK {
+		t.stick_x = x
+		t.stick_y = y
+		return false
+	}
+	let .Some(action) = watersort_kit.android_action(code) else { return false }
+	let mask = 1u64 << action
+	if kind == watersort_kit.KEY_DOWN { t.bits |= mask } else { t.bits &= ~mask }
+	true
+}
+
+/// The current state in design coordinates.
+pub fn watersort_kit.Touch.frame(t: watersort_kit.Touch, v: watersort_kit.Viewport) -> input.InputFrame {
+	let frame = input.InputFrame.empty(0)
+	frame.action_bits = t.bits
+	frame.axis_x = t.stick_x
+	// Android sticks report down as positive.
+	frame.axis_y = -t.stick_y
+	frame.pointer_x = if t.present { (t.x - v.ox) / v.scale } else { AWAY }
+	frame.pointer_y = if t.present { (t.y - v.oy) / v.scale } else { AWAY }
+	frame.pointer_buttons = if t.down { watersort_sim.MOUSE } else { 0u8 }
+	frame
+}

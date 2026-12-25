@@ -1,0 +1,10 @@
+namespace watersort_tv;
+
+// The 32-bit ARM build of `watersort_mobile`, for Android TVs. Blood has no
+// 32-bit Android target, so this becomes WebAssembly, then C (with wabt's
+// wasm2c), then ARM code. `games/watersort_android/build.sh` does all of it.
+
+@export("wsa_game_run")
+pub fn watersort_tv.game_run() -> i32 {
+	provide { watersort_mobile.Activity, gpu_native.NativeShim, audio_native.AudioShim } { watersort_mobile.run() }
+}

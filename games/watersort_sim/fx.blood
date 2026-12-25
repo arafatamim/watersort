@@ -1,0 +1,122 @@
+namespace watersort_sim;
+
+// Easing curves, the spring used by tubes, and seeded particles.
+
+fn watersort_sim.clamp01(x: f32) -> f32 {
+	std.f32.clamp(x, 0.0, 1.0)
+}
+
+/// Fast start, gentle stop. For things that enter or respond to input.
+fn watersort_sim.ease_out(x: f32) -> f32 {
+	let t = 1.0 - watersort_sim.clamp01(x)
+	1.0 - t * t * t
+}
+
+/// For things already on screen that move from one place to another.
+fn watersort_sim.ease_in_out(x: f32) -> f32 {
+	let t = watersort_sim.clamp01(x)
+	if t < 0.5 {
+		4.0 * t * t * t
+	} else {
+		let u = -2.0 * t + 2.0
+		1.0 - u * u * u * 0.5
+	}
+}
+
+/// Ease out with a small overshoot, for stars and corks.
+fn watersort_sim.ease_back(x: f32) -> f32 {
+	let t = watersort_sim.clamp01(x) - 1.0
+	1.0 + t * t * (2.7 * t + 1.7)
+}
+
+@derive(Copy)
+pub struct watersort_sim.Spring {
+	pub value: f32 = 0.0
+	pub velocity: f32 = 0.0
+}
+
+pub fn watersort_sim.Spring.step(mut s: watersort_sim.Spring, target: f32, dt: f32) {
+	s.velocity += ((target - s.value) * 420.0 - s.velocity * 28.0) * dt
+	s.value += s.velocity * dt
+}
+
+@derive(Copy, std.Eq)
+pub enum watersort_sim.Shape { Drop, Confetti, Sparkle }
+
+@derive(Copy)
+pub struct watersort_sim.Particle {
+	pub shape: watersort_sim.Shape
+	pub position: spatial.Vec2
+	pub velocity: spatial.Vec2
+	pub gravity: f32
+	pub color: u32
+	pub age: f32
+	pub lifetime: f32
+	pub size: f32
+	pub angle: f32
+	pub spin: f32
+}
+
+@derive(Copy)
+pub struct watersort_sim.Burst {
+	pub shape: watersort_sim.Shape
+	pub tint: u32
+	pub direction: f32
+	pub spread: f32
+	pub speed: f32
+	pub gravity: f32
+	pub life: f32
+	pub size: f32
+	pub count: u32
+}
+
+pub struct watersort_sim.Particles {
+	pub live: Vec<watersort_sim.Particle>
+	rng: spatial.SeededRng
+}
+
+priv const LIMIT: u64 = 320
+
+pub fn watersort_sim.Particles.new(seed: u64) -> watersort_sim.Particles {
+	watersort_sim.Particles { live: [], rng: spatial.SeededRng.new(seed) }
+}
+
+pub fn watersort_sim.Particles.emit(mut p: watersort_sim.Particles, at: spatial.Vec2, burst: watersort_sim.Burst) {
+	for _ in 0..burst.count {
+		if p.live.len() >= LIMIT { return }
+		let angle = burst.direction + (p.rng.next_f32() - 0.5) * burst.spread
+		let speed = burst.speed * p.rng.range_f32(0.4, 1.0)
+		p.live.push(watersort_sim.Particle {
+			shape: burst.shape,
+			position: at,
+			velocity: spatial.Vec2.new(std.f32.cos(angle) * speed, std.f32.sin(angle) * speed),
+			gravity: burst.gravity,
+			color: burst.tint,
+			age: 0.0,
+			lifetime: burst.life * p.rng.range_f32(0.65, 1.0),
+			size: burst.size * p.rng.range_f32(0.55, 1.0),
+			angle: p.rng.next_f32() * std.f32.TAU,
+			spin: p.rng.range_f32(-7.0, 7.0),
+		})
+	}
+}
+
+pub fn watersort_sim.Particles.update(mut p: watersort_sim.Particles, dt: f32) {
+	let kept: u64 = 0
+	for i in 0..p.live.len() {
+		let s = p.live[i]
+		s.age += dt
+		// Confetti flutters down instead of dropping like a stone.
+		if s.shape == .Confetti { s.velocity = s.velocity.scale(1.0 - 1.4 * dt) }
+		s.velocity.y += s.gravity * dt
+		s.position = s.position.add(s.velocity.scale(dt))
+		s.angle += s.spin * dt
+		if s.age < s.lifetime {
+			p.live[kept] = s
+			kept += 1
+		}
+	}
+	while p.live.len() > kept {
+		let _ = p.live.pop() ?? break
+	}
+}

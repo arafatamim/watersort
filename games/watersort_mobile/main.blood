@@ -1,0 +1,244 @@
+namespace watersort_mobile;
+
+// The game loop on Android. The C in `games/watersort_android/csrc` hands over
+// the surface, input, files and lifecycle from MainActivity. The phone build
+// compiles this natively and the 32-bit TV build compiles it through
+// WebAssembly, so it uses no std.sys: everything outside goes through Activity.
+
+priv const TICK_NS: u64 = 8_333_333
+priv const DT: f32 = 1.0 / 120.0
+priv const SAVE: str = "save.txt"
+
+pub extern service Activity {
+	fn register(vm: u64) -> i32 = "wsa_register"
+	fn audio_bind(mixer: u64) = "wsa_audio_bind"
+	fn sync(dev: u64) -> u32 = "wsa_sync"
+	fn wait() = "wsa_wait"
+	fn width() -> u32 = "wsa_width"
+	fn height() -> u32 = "wsa_height"
+	fn next_event(mut out: [f32]) -> u32 = "wsa_next_event"
+	fn is_tv() -> u32 = "wsa_is_tv"
+	fn pace() = "wsa_pace"
+	fn now() -> u64 = "wsa_now"
+	fn file_size(name: [u8]) -> u64 = "wsa_file_size"
+	fn read(name: [u8], mut out: [u8]) -> u64 = "wsa_read"
+	fn write(name: [u8], data: [u8]) -> u32 = "wsa_write"
+	fn log(text: [u8]) = "wsa_log"
+}
+
+// What `Activity.sync` returns.
+priv const QUIT: u32 = 0
+priv const IDLE: u32 = 1
+
+priv fn ascii(text: str) -> Vec<u8> {
+	let bytes: Vec<u8> = []
+	for ch in text.chars() { bytes.push(ch.to_u8()) }
+	bytes
+}
+
+priv fn report(text: str) needs { watersort_mobile.Activity } {
+	watersort_mobile.Activity.log(ascii(text).view_of())
+}
+
+/// The whole of a file in the app's folder, or nothing when it is missing.
+priv fn read_file(name: str) -> Vec<u8> needs { watersort_mobile.Activity } {
+	let path = ascii(name)
+	let size = watersort_mobile.Activity.file_size(path.view_of())
+	let data: Vec<u8> = Vec.with_capacity<u8>(size)
+	for _ in 0..size { data.push(0u8) }
+	if size > 0 {
+		let got = watersort_mobile.Activity.read(path.view_of(), mut data.items.slice_mut(0u64, size))
+		if got != size { data.clear() }
+	}
+	data
+}
+
+priv fn load_save() -> watersort_sim.Save needs { watersort_mobile.Activity } {
+	// No save yet, or one that cannot be read: start fresh.
+	try { watersort_sim.Save.decode(std.text.from_utf8(read_file(SAVE))?) } catch {
+		std.Malformed { .. } => watersort_sim.Save {},
+	}
+}
+
+priv fn store_save(save: watersort_sim.Save) needs { watersort_mobile.Activity } {
+	if watersort_mobile.Activity.write(ascii(SAVE).view_of(), ascii(save.encode()).view_of()) == 0 {
+		report("cannot save progress")
+	}
+}
+
+priv fn load_mixer() -> watersort_kit.Mixer needs { watersort_mobile.Activity, audio_api.Audio } {
+	let mixer = watersort_kit.new_mixer()
+	for i in 0..watersort_sim.CLIPS.len() {
+		let name = "${watersort_sim.CLIPS[i]}.wav"
+		if !watersort_kit.add_effect(mut mixer, read_file(name).view_of()) { report("cannot load $name") }
+	}
+	watersort_kit.add_music(mut mixer)
+	mixer
+}
+
+priv fn present(
+	pipeline: gpu_api.Pipeline,
+	mut vbuf: gpu_api.Buffer,
+	bind: gpu_api.BindGroup,
+	backdrop: gpu_api.TargetRef,
+	copy: gpu_api.BindGroup,
+	bytes: std.bytes.Bytes,
+	vertices: u32,
+) needs { gpu_api.Gpu } fails { gpu_api.Error } {
+	let surface = gpu_api.Gpu.acquire_swapchain_texture()?
+	defer gpu_api.Gpu.present_swapchain_texture(move surface)
+	watersort_kit.draw(pipeline, mut vbuf, bind, backdrop, copy, surface.target(), bytes, vertices)?
+}
+
+priv fn read_events(mut touch: watersort_kit.Touch) needs { watersort_mobile.Activity } {
+	touch.begin_tick()
+	let event: [f32; 3] = [0.0; 3]
+	while true {
+		let kind = watersort_mobile.Activity.next_event(mut event)
+		if kind == 0 { break }
+		if touch.apply(kind, event[0], event[1], event[2].to_u32()) { break }
+	}
+}
+
+priv fn frames(
+	dev: u64,
+	mut mixer: watersort_kit.Mixer,
+	mut g: watersort_sim.Game,
+	mut canvas: watersort_sim.Canvas,
+	pipeline: gpu_api.Pipeline,
+	mut vbuf: gpu_api.Buffer,
+	bind: gpu_api.BindGroup,
+	backdrop: gpu_api.TargetRef,
+	copy: gpu_api.BindGroup,
+	format: gpu_api.TextureFormat,
+)
+	needs { watersort_mobile.Activity, gpu_api.Gpu, audio_api.Audio }
+	fails { gpu_api.Error }
+{
+	let touch = watersort_kit.Touch {}
+	let bytes = std.bytes.Bytes.with_capacity(1_000_000u64)
+	let last = watersort_mobile.Activity.now()
+	let owed: u64 = TICK_NS
+	while !g.quit {
+		let state = watersort_mobile.Activity.sync(dev)
+		if state == QUIT { break }
+		if state == IDLE {
+			watersort_mobile.Activity.wait()
+			last = watersort_mobile.Activity.now()
+			continue
+		}
+
+		// Wait before reading input, so that a frame shows the newest presses.
+		watersort_mobile.Activity.pace()
+
+		let width = watersort_mobile.Activity.width()
+		let height = watersort_mobile.Activity.height()
+		let v = watersort_kit.viewport(width, height)
+		watersort_sim.set_tall(mut g, v.tall)
+		let now = watersort_mobile.Activity.now()
+		// After a stall, drop time rather than replaying it all at once.
+		owed += std.num.min(now - last, 100_000_000u64)
+		last = now
+		while owed >= TICK_NS && !g.quit {
+			read_events(mut touch)
+			watersort_sim.step(mut g, touch.frame(v), DT)
+			watersort_kit.play_cues(mut mixer, mut g)
+			owed -= TICK_NS
+		}
+		if g.dirty {
+			store_save(g.save)
+			g.dirty = false
+		}
+
+		canvas.prims.clear()
+		canvas.view = watersort_kit.view_rect(v)
+		watersort_sim.paint(g, mut canvas)
+		let vertices = watersort_kit.encode(canvas.prims, v, mut bytes)
+		try {
+			present(pipeline, mut vbuf, bind, backdrop, copy, bytes, vertices)?
+		} catch {
+			_ => {
+				report("frame skipped, reconfiguring")
+				gpu_api.Gpu.configure_swapchain(gpu_api.SwapchainDesc { width, height, format, vsync: true })?
+				watersort_mobile.Activity.wait()
+			},
+		}
+	}
+}
+
+priv fn play(dev: u64, fonts: watersort_kit.Fonts, mut mixer: watersort_kit.Mixer)
+	needs { watersort_mobile.Activity, gpu_native.NativeShim, audio_api.Audio }
+	fails { gpu_api.Error }
+{
+	// The swapchain format is only known once there is a surface.
+	let ready = false
+	while !ready {
+		let state = watersort_mobile.Activity.sync(dev)
+		if state == QUIT { return }
+		ready = state != IDLE
+		if !ready { watersort_mobile.Activity.wait() }
+	}
+
+	let g = watersort_sim.new_game()
+	g.save = load_save()
+	// On a TV, show where the remote is from the start.
+	g.keys = watersort_mobile.Activity.is_tv() != 0
+	let v = watersort_kit.viewport(watersort_mobile.Activity.width(), watersort_mobile.Activity.height())
+	let canvas = watersort_sim.Canvas.new(
+		watersort_sim.Metrics { advances: fonts.metrics.advances.clone() }, watersort_kit.view_rect(v),
+	)
+
+	provide { gpu_native.Gpu.Native(dev) } {
+		let format = gpu_api.Gpu.capabilities().swapchain_format
+		let shader = gpu_api.Gpu.compile_shader(.Wgsl, watersort_kit.SHADER)?
+		defer gpu_api.Gpu.destroy_shader(move shader)
+		let pipeline = watersort_kit.create_pipeline(shader, format)?
+		defer gpu_api.Gpu.destroy_render_pipeline(move pipeline)
+		let vbuf = gpu_api.Gpu.create_buffer(gpu_api.BufferDesc {
+			size: watersort_kit.VBUF_SIZE, usage: gpu_api.BUF_VERTEX | gpu_api.BUF_COPY_DST,
+		})?
+		defer gpu_api.Gpu.destroy_buffer(move vbuf)
+		let atlas = watersort_kit.create_atlas(fonts.rgba)?
+		defer gpu_api.Gpu.destroy_texture(move atlas)
+		let bind = watersort_kit.bind_texture(atlas)
+		defer gpu_api.Gpu.destroy_bind_group(move bind)
+		let backdrop = watersort_kit.create_backdrop(format)?
+		defer gpu_api.Gpu.destroy_texture(move backdrop)
+		let copy = watersort_kit.bind_texture(backdrop)
+		defer gpu_api.Gpu.destroy_bind_group(move copy)
+		frames(dev, mut mixer, mut g, mut canvas, pipeline, mut vbuf, bind, backdrop.target(), copy, format)?
+	}
+	if g.dirty { store_save(g.save) }
+	report("wgpu_errors=${gpu_native.device_error_count(dev)}")
+}
+
+priv fn start() needs { watersort_mobile.Activity, gpu_native.NativeShim, audio_native.AudioShim } fails { gpu_api.Error } {
+	let .Some(fonts) = watersort_kit.unpack_fonts(read_file("fonts.bin")) else {
+		report("cannot load fonts.bin")
+		return
+	}
+	// Mix only; `csrc/audio.c` pulls the samples into AAudio.
+	let audio = audio_native.device_init(false)
+	defer audio_native.device_shutdown(audio)
+	let dev = gpu_native.device_init(false)?
+	defer gpu_native.device_shutdown(dev)
+	provide { audio_native.Audio.Native(audio) } {
+		let mixer = load_mixer()
+		watersort_mobile.Activity.audio_bind(audio)
+		defer watersort_mobile.Activity.audio_bind(0)
+		play(dev, fonts, mut mixer)?
+	}
+}
+
+/// Runs the game on the calling thread until it quits.
+pub fn watersort_mobile.run() -> i32 needs { watersort_mobile.Activity, gpu_native.NativeShim, audio_native.AudioShim } {
+	try {
+		start()?
+		0i32
+	} catch {
+		_ => {
+			report("GPU error")
+			1i32
+		},
+	}
+}

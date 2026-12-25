@@ -1,0 +1,283 @@
+namespace watersort_kit;
+
+// Turns a list of `watersort_sim.Prim`s into triangles and draws them with the
+// shader in shader.blood. The animated backdrop costs too much to shade at full
+// size on a TV, and it is all soft light, so one pass paints it into a small
+// texture and the next stretches that over the window.
+
+pub const watersort_kit.STRIDE: u32 = 96
+/// Room for about 12,000 primitives.
+pub const watersort_kit.VBUF_SIZE: u64 = 6_700_032
+pub const watersort_kit.BACKDROP_SIZE: u32 = 384
+/// The kind `encode` gives the quad that copies the backdrop texture.
+priv const KIND_BACKDROP_COPY: u32 = 12
+
+/// Maps the design space into a `width` x `height` target, using the tall layout
+/// when the target is taller than it is wide.
+@derive(Copy)
+pub struct watersort_kit.Viewport {
+	pub scale: f32
+	pub ox: f32
+	pub oy: f32
+	pub width: u32
+	pub height: u32
+	pub tall: bool
+}
+
+pub fn watersort_kit.viewport(width: u32, height: u32) -> watersort_kit.Viewport {
+	let w = width.to_f32()
+	let h = height.to_f32()
+	let tall = height > width
+	let design = watersort_sim.design_size(tall)
+	// The wide layout leaves its sides empty, so a 4:3 screen, such as a
+	// handheld's, lets them hang off and draws everything larger.
+	let fit = if tall { design.x } else { watersort_sim.WIDE_CONTENT }
+	let scale = std.f32.min(w / fit, h / design.y)
+	watersort_kit.Viewport {
+		scale,
+		ox: (w - design.x * scale) * 0.5,
+		oy: (h - design.y * scale) * 0.5,
+		width,
+		height,
+		tall,
+	}
+}
+
+/// The design-space area the window shows, including any margins.
+pub fn watersort_kit.view_rect(v: watersort_kit.Viewport) -> watersort_sim.Rect {
+	watersort_sim.rect(-v.ox / v.scale, -v.oy / v.scale, v.width.to_f32() / v.scale, v.height.to_f32() / v.scale)
+}
+
+priv fn push_f32(mut out: std.bytes.Bytes, v: f32) {
+	out.push_u32_le(std.f32.to_bits(v))
+}
+
+/// Appends two triangles covering one rectangle of a primitive, given in its
+/// own unrotated coordinates.
+priv fn push_rect(
+	p: watersort_sim.Prim, v: watersort_kit.Viewport, x0: f32, y0: f32, x1: f32, y1: f32,
+	mut out: std.bytes.Bytes,
+) {
+	let right: [bool; 6] = [false, true, true, false, true, false]
+	let low: [bool; 6] = [false, false, true, false, true, true]
+	let sx = 2.0 * v.scale / v.width.to_f32()
+	let sy = 2.0 * v.scale / v.height.to_f32()
+	let tx = 2.0 * v.ox / v.width.to_f32() - 1.0
+	let ty = 1.0 - 2.0 * v.oy / v.height.to_f32()
+	let textured = p.kind == watersort_sim.KIND_TEXT || p.kind == watersort_sim.KIND_TEXT_LIQUID
+		|| p.kind == KIND_BACKDROP_COPY
+	let cos = std.f32.cos(p.rot)
+	let sin = std.f32.sin(p.rot)
+	for k in 0..6u64 {
+		let lx = if right[k] { x1 } else { x0 }
+		let ly = if low[k] { y1 } else { y0 }
+		let wx = p.cx + lx * cos - ly * sin
+		let wy = p.cy + lx * sin + ly * cos
+		push_f32(mut out, wx * sx + tx)
+		push_f32(mut out, ty - wy * sy)
+		push_f32(mut out, wx)
+		push_f32(mut out, wy)
+		if textured {
+			// `local` carries texture coordinates.
+			push_f32(mut out, if right[k] { p.shape[2] } else { p.shape[0] })
+			push_f32(mut out, if low[k] { p.shape[3] } else { p.shape[1] })
+		} else {
+			push_f32(mut out, lx)
+			push_f32(mut out, ly)
+		}
+		for n in 0..4u64 { push_f32(mut out, p.shape[n]) }
+		for n in 0..4u64 { push_f32(mut out, p.params[n]) }
+		for n in 0..4u64 { push_f32(mut out, p.color[n]) }
+		for n in 0..4u64 { push_f32(mut out, p.color2[n]) }
+		push_f32(mut out, p.kind.to_f32())
+		push_f32(mut out, p.dim)
+	}
+}
+
+/// Appends one primitive, as a frame of four rectangles when it has a hole.
+priv fn push_prim(p: watersort_sim.Prim, v: watersort_kit.Viewport, mut out: std.bytes.Bytes) {
+	let ex = p.hw + p.pad
+	let ey = p.hh + p.pad
+	let holed = (p.kind == watersort_sim.KIND_BOX || p.kind == watersort_sim.KIND_RING)
+		&& p.params[2] > 0.0 && p.params[3] > 0.0
+	if !holed {
+		push_rect(p, v, -ex, -ey, ex, ey, mut out)
+		return
+	}
+	let left = p.params[0] - p.params[2]
+	let right = p.params[0] + p.params[2]
+	let top = p.params[1] - p.params[3]
+	let bottom = p.params[1] + p.params[3]
+	push_rect(p, v, -ex, -ey, ex, top, mut out)
+	push_rect(p, v, -ex, bottom, ex, ey, mut out)
+	push_rect(p, v, -ex, top, left, bottom, mut out)
+	push_rect(p, v, right, top, ex, bottom, mut out)
+}
+
+/// Writes the vertices for `draw` and returns their count. The first primitive
+/// must be the backdrop, which gets a second quad that copies its texture.
+pub fn watersort_kit.encode(prims: Vec<watersort_sim.Prim>, v: watersort_kit.Viewport, mut out: std.bytes.Bytes) -> u32 {
+	out.clear()
+	// The most one primitive can take: a frame, or a quad and its copy.
+	let most = STRIDE.to_u64() * 6 * 4
+	for i in 0..prims.len() {
+		if out.len() + most > VBUF_SIZE { break }
+		let p = prims[i]
+		if i == 0 {
+			// The backdrop's texture is painted undimmed; only the copy is.
+			let paint = p
+			paint.dim = 0.0
+			push_prim(paint, v, mut out)
+			// Half a texel in from the edges, because the sampler wraps.
+			let edge = 0.5 / BACKDROP_SIZE.to_f32()
+			let copy = watersort_sim.Prim {
+				kind: KIND_BACKDROP_COPY, cx: p.cx, cy: p.cy, hw: p.hw, hh: p.hh,
+				shape: [edge, edge, 1.0 - edge, 1.0 - edge], dim: p.dim,
+			}
+			push_prim(copy, v, mut out)
+		} else {
+			push_prim(p, v, mut out)
+		}
+	}
+	(out.len() / STRIDE.to_u64()).to_u32()
+}
+
+priv fn attribute(location: u32, offset: u32, format: gpu_api.VertexFormat) -> gpu_api.VertexAttrDesc {
+	gpu_api.VertexAttrDesc { location, offset, format }
+}
+
+pub fn watersort_kit.create_pipeline(shader: gpu_api.Shader, format: gpu_api.TextureFormat)
+	-> gpu_api.Pipeline needs { gpu_api.Gpu } fails { gpu_api.Error }
+{
+	gpu_api.Gpu.create_render_pipeline(
+		shader, "vs_main", "fs_main",
+		gpu_api.RenderPipelineDesc {
+			color_format: format,
+			vertex_layout: .Some(gpu_api.VertexLayoutDesc {
+				stride: STRIDE,
+				attrs: [
+					attribute(0, 0, .Float32x2),
+					attribute(1, 8, .Float32x2),
+					attribute(2, 16, .Float32x2),
+					attribute(3, 24, .Float32x4),
+					attribute(4, 40, .Float32x4),
+					attribute(5, 56, .Float32x4),
+					attribute(6, 72, .Float32x4),
+					attribute(7, 88, .Float32),
+					attribute(8, 92, .Float32)
+				],
+			}),
+		},
+	)?
+}
+
+pub struct watersort_kit.Fonts {
+	pub rgba: Vec<u8>
+	pub metrics: watersort_sim.Metrics
+}
+
+pub fn watersort_kit.create_atlas(rgba: Vec<u8>) -> gpu_api.Texture needs { gpu_api.Gpu } fails { gpu_api.Error } {
+	let atlas = gpu_api.Gpu.create_texture(gpu_api.TextureDesc {
+		width: 1152,
+		height: 864,
+		format: .Rgba8Unorm,
+		usage: gpu_api.TEX_SAMPLED | gpu_api.TEX_COPY_DST,
+	})?
+	gpu_api.Gpu.write_texture_rgba8(mut atlas, 1152, 864, rgba.view_of())
+	atlas
+}
+
+pub fn watersort_kit.bind_texture(texture: gpu_api.Texture) -> gpu_api.BindGroup needs { gpu_api.Gpu } {
+	let builder = gpu_api.Gpu.begin_bind_group()
+	gpu_api.Gpu.bind_texture(mut builder, 0, texture)
+	gpu_api.Gpu.bind_sampler(mut builder, 1, true)
+	gpu_api.Gpu.build_bind_group(move builder)
+}
+
+/// The texture the backdrop is painted into, in the format of the pipeline.
+pub fn watersort_kit.create_backdrop(format: gpu_api.TextureFormat)
+	-> gpu_api.Texture needs { gpu_api.Gpu } fails { gpu_api.Error }
+{
+	gpu_api.Gpu.create_texture(gpu_api.TextureDesc {
+		width: BACKDROP_SIZE, height: BACKDROP_SIZE, format,
+		usage: gpu_api.TEX_SAMPLED | gpu_api.TEX_RENDER_ATTACHMENT,
+	})?
+}
+
+/// Draws what `encode` wrote. `bind` and `copy` are `bind_texture` of the font
+/// atlas and of `backdrop`.
+pub fn watersort_kit.draw(
+	pipeline: gpu_api.Pipeline,
+	mut vbuf: gpu_api.Buffer,
+	bind: gpu_api.BindGroup,
+	backdrop: gpu_api.TargetRef,
+	copy: gpu_api.BindGroup,
+	target: gpu_api.TargetRef,
+	bytes: std.bytes.Bytes,
+	vertices: u32,
+) needs { gpu_api.Gpu } fails { gpu_api.Error } {
+	gpu_api.Gpu.write_buffer(mut vbuf, 0, bytes.view_of())
+	let clear = gpu_api.ClearColor { r: 0.02, g: 0.04, b: 0.09, a: 1.0 }
+
+	let encoder = gpu_api.Gpu.begin_encoder()
+	let small = gpu_api.Gpu.begin_render(move encoder, gpu_api.RenderPassDesc { color: backdrop, clear })
+	gpu_api.Gpu.set_render_pipeline(mut small, pipeline)
+	gpu_api.Gpu.set_render_bind_group(mut small, 0, bind)
+	gpu_api.Gpu.set_vertex_buffer(mut small, 0, vbuf, 0, bytes.len())
+	gpu_api.Gpu.draw(mut small, 6, 1, 0, 0)
+	let painted = gpu_api.Gpu.end_render(move small)
+
+	let pass = gpu_api.Gpu.begin_render(move painted, gpu_api.RenderPassDesc { color: target, clear })
+	gpu_api.Gpu.set_render_pipeline(mut pass, pipeline)
+	gpu_api.Gpu.set_render_bind_group(mut pass, 0, copy)
+	gpu_api.Gpu.set_vertex_buffer(mut pass, 0, vbuf, 0, bytes.len())
+	gpu_api.Gpu.draw(mut pass, 6, 1, 6, 0)
+	gpu_api.Gpu.set_render_bind_group(mut pass, 0, bind)
+	gpu_api.Gpu.draw(mut pass, vertices - 12, 1, 12, 0)
+	let done = gpu_api.Gpu.end_render(move pass)
+
+	let commands = gpu_api.Gpu.finish(move done)
+	let fence = gpu_api.Gpu.submit(move commands)?
+	gpu_api.Gpu.release_fence(move fence)
+}
+
+
+// ---------------------------------------------------------------------------
+// Baked fonts
+// ---------------------------------------------------------------------------
+
+priv const ATLAS_PIXELS: u64 = 1152 * 864
+
+/// Stores the advances and the atlas's alpha channel, which is all the shader
+/// samples, so a host without FreeType can load them.
+pub fn watersort_kit.pack_fonts(fonts: watersort_kit.Fonts) -> Vec<u8> {
+	let out = std.bytes.Bytes.new()
+	out.push_u32_le(fonts.metrics.advances.len().to_u32())
+	for i in 0..fonts.metrics.advances.len() { push_f32(mut out, fonts.metrics.advances[i]) }
+	let bytes: Vec<u8> = []
+	for b in out.view_of() { bytes.push(b) }
+	for i in 0..ATLAS_PIXELS { bytes.push(fonts.rgba[i * 4 + 3]) }
+	bytes
+}
+
+priv fn read_u32(data: Vec<u8>, at: u64) -> u32 {
+	let value: u32 = 0
+	for i in 0..4u64 { value |= data[at + i].to_u32() << (i.to_u32() * 8) }
+	value
+}
+
+pub fn watersort_kit.unpack_fonts(data: Vec<u8>) -> Option<watersort_kit.Fonts> {
+	if data.len() < 4 { return .None }
+	let count = read_u32(data, 0).to_u64()
+	if count != watersort_sim.GLYPHS * 2 || data.len() != 4 + count * 4 + ATLAS_PIXELS { return .None }
+	let fonts = watersort_kit.Fonts { rgba: [], metrics: watersort_sim.Metrics { advances: [] } }
+	for i in 0..count { fonts.metrics.advances.push(std.f32.from_bits(read_u32(data, 4 + i * 4))) }
+	let base = 4 + count * 4
+	for i in 0..ATLAS_PIXELS {
+		fonts.rgba.push(255u8)
+		fonts.rgba.push(255u8)
+		fonts.rgba.push(255u8)
+		fonts.rgba.push(data[base + i])
+	}
+	.Some(fonts)
+}

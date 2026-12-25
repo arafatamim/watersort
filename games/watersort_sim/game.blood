@@ -1,0 +1,909 @@
+namespace watersort_sim;
+
+// Game flow and motion. `step` consumes one deterministic `input.InputFrame`
+// per tick, advances the animations and queues sound cues for the host.
+// `InputFrame.pointer_x/y` use the 1280x800 design space.
+
+// Bit positions in `InputFrame.action_bits`. The host sets a bit while the key
+// or button is held; `step` finds the press edges.
+pub const watersort_sim.LEFT: u64 = 0
+pub const watersort_sim.RIGHT: u64 = 1
+pub const watersort_sim.KEY_A: u64 = 2
+pub const watersort_sim.KEY_D: u64 = 3
+pub const watersort_sim.PAD_LEFT: u64 = 4
+pub const watersort_sim.PAD_RIGHT: u64 = 5
+pub const watersort_sim.SPACE: u64 = 6
+pub const watersort_sim.ENTER: u64 = 7
+pub const watersort_sim.ESCAPE: u64 = 8
+pub const watersort_sim.KEY_P: u64 = 9
+pub const watersort_sim.KEY_Z: u64 = 10
+pub const watersort_sim.KEY_U: u64 = 11
+pub const watersort_sim.KEY_X: u64 = 12
+pub const watersort_sim.BACKSPACE: u64 = 13
+pub const watersort_sim.KEY_R: u64 = 14
+pub const watersort_sim.KEY_Y: u64 = 15
+pub const watersort_sim.PAD_SOUTH: u64 = 16
+pub const watersort_sim.PAD_EAST: u64 = 17
+pub const watersort_sim.PAD_WEST: u64 = 18
+pub const watersort_sim.PAD_NORTH: u64 = 19
+pub const watersort_sim.PAD_LB: u64 = 20
+pub const watersort_sim.PAD_RB: u64 = 21
+pub const watersort_sim.PAD_START: u64 = 22
+pub const watersort_sim.PAD_SELECT: u64 = 23
+pub const watersort_sim.UP: u64 = 24
+pub const watersort_sim.DOWN: u64 = 25
+pub const watersort_sim.KEY_W: u64 = 26
+pub const watersort_sim.KEY_S: u64 = 27
+pub const watersort_sim.PAD_UP: u64 = 28
+pub const watersort_sim.PAD_DOWN: u64 = 29
+
+pub const watersort_sim.MOUSE: u8 = 1
+
+/// Time a tube takes to travel to its pouring position, and to travel back.
+pub const watersort_sim.POUR_TRAVEL: f32 = 0.24
+pub const watersort_sim.SHAKE_TIME: f32 = 0.3
+pub const watersort_sim.WIN_LOCK: f32 = 0.5
+priv const REPEAT_DELAY: f32 = 0.32
+priv const REPEAT_RATE: f32 = 0.11
+priv const STICK_ON: f32 = 0.5
+
+/// Sound requests for the host. `Silence` cuts everything still playing.
+@derive(Copy)
+pub enum watersort_sim.Cue {
+	Effect { clip: u64, pan: f32 }
+	Music { step: u64 }
+	Silence
+}
+
+/// Motion state of one tube.
+@derive(Copy)
+pub struct watersort_sim.TubeFx {
+	pub lift: watersort_sim.Spring = watersort_sim.Spring {}
+	/// Surface wave height in pixels, decaying, and its phase.
+	pub slosh: f32 = 0.0
+	pub phase: f32 = 0.0
+	pub shake: f32 = 0.0
+	/// Seconds since the tube was completed; negative while it is not.
+	pub cork: f32 = -1.0
+}
+
+@derive(Copy)
+pub struct watersort_sim.Pour {
+	pub from: u64 = 0
+	pub to: u64 = 0
+	pub amount: u64 = 0
+	pub color: u8 = 0
+	pub t: f32 = 0.0
+	pub speed: f32 = 1.0
+	pub drip: f32 = 0.0
+}
+
+/// Seconds the liquid flows for.
+pub fn watersort_sim.Pour.flow_time(p: watersort_sim.Pour) -> f32 {
+	0.14 + 0.12 * p.amount.to_f32()
+}
+
+pub fn watersort_sim.Pour.duration(p: watersort_sim.Pour) -> f32 {
+	watersort_sim.POUR_TRAVEL * 2.0 + p.flow_time()
+}
+
+/// Share of the liquid that has left the source, 0 to 1.
+pub fn watersort_sim.Pour.flowed(p: watersort_sim.Pour) -> f32 {
+	watersort_sim.clamp01((p.t - watersort_sim.POUR_TRAVEL) / p.flow_time())
+}
+
+/// Eased highlight of one widget, for hover and focus.
+@derive(Copy)
+pub struct watersort_sim.Glow {
+	pub widget: watersort_sim.Widget
+	pub amount: f32
+}
+
+pub struct watersort_sim.Game {
+	pub mode: watersort_sim.Mode
+	pub difficulty: watersort_sim.Difficulty
+	pub levels_tab: watersort_sim.Difficulty
+	pub hard_cleared: bool
+	pub level: u64
+	pub board: watersort_sim.Board
+	/// The tube under the keyboard or gamepad cursor.
+	pub cursor: u64
+	pub selected: Option<u64>
+	pub undo: Vec<watersort_sim.Board>
+	pub pouring: bool
+	pub pour: watersort_sim.Pour
+	/// The board before the running pour, for drawing the moving liquid.
+	pub pour_before: watersort_sim.Board
+	/// Tube clicks made during a pour, applied when it lands.
+	pub queued: Vec<u64>
+	/// The focused widget on menu screens.
+	pub focus: watersort_sim.Widget
+	/// The last input came from keys or a gamepad, so show the focus ring.
+	pub keys: bool
+	/// The host is a handheld console, whose hints name its buttons.
+	pub handheld: bool
+	pub hover: Option<watersort_sim.Widget>
+	pub glows: Vec<watersort_sim.Glow>
+	pub press: Option<watersort_sim.Widget>
+	pub press_age: f32
+	/// The widget a finger or the mouse went down on. Lifting over it activates it.
+	pub armed: Option<watersort_sim.Widget>
+	pub settings_return: watersort_sim.Mode
+	pub tubes: [watersort_sim.TubeFx; 7]
+	/// Seconds since the current screen appeared.
+	pub mode_age: f32
+	/// Seconds since the current board appeared.
+	pub level_age: f32
+	/// Gameplay time; frozen while paused.
+	pub age: f32
+	/// Wall time for decoration.
+	pub time: f32
+	pub save: watersort_sim.Save
+	/// Set when `save` changed and the host should write it.
+	pub dirty: bool
+	pub particles: watersort_sim.Particles
+	pub cues: Vec<watersort_sim.Cue>
+	pub quit: bool
+	/// The screen is taller than it is wide; see `set_tall`.
+	pub tall: bool
+	pointer: spatial.Vec2
+	have_pointer: bool
+	dir_hold: u64
+	repeat: f32
+	music_timer: f32
+	music_step: u64
+	held: u64
+	held_mouse: u8
+}
+
+/// The title screen, with Easy focused.
+pub fn watersort_sim.new_game() -> watersort_sim.Game {
+	let board = watersort_sim.Board.from_cells(easy_cells(0), watersort_sim.EASY_TUBES)
+	watersort_sim.Game {
+		mode: .Menu,
+		difficulty: .Easy,
+		levels_tab: .Easy,
+		hard_cleared: false,
+		level: 0,
+		pour_before: board.clone(),
+		board: move board,
+		cursor: 0,
+		selected: .None,
+		undo: [],
+		pouring: false,
+		pour: watersort_sim.Pour {},
+		queued: [],
+		focus: .Card { difficulty: .Easy },
+		keys: false,
+		handheld: false,
+		hover: .None,
+		glows: [],
+		press: .None,
+		press_age: 1.0,
+		armed: .None,
+		settings_return: .Menu,
+		tubes: [watersort_sim.TubeFx {}; 7],
+		mode_age: 0.0,
+		level_age: 0.0,
+		age: 0.0,
+		time: 0.0,
+		save: watersort_sim.Save {},
+		dirty: false,
+		particles: watersort_sim.Particles.new(23),
+		cues: [],
+		quit: false,
+		tall: false,
+		pointer: spatial.Vec2.new(0.0, 0.0),
+		have_pointer: false,
+		dir_hold: 0,
+		repeat: 0.0,
+		music_timer: 0.0,
+		music_step: 0,
+		held: 0,
+		held_mouse: 0,
+	}
+}
+
+/// Switches between the wide and tall layouts. The host calls this when the
+/// screen's shape changes.
+pub fn watersort_sim.set_tall(mut g: watersort_sim.Game, tall: bool) {
+	if g.tall == tall { return }
+	g.tall = tall
+	// Effects in flight belong to the old positions.
+	g.particles.live.clear()
+	g.hover = .None
+	g.armed = .None
+	g.have_pointer = false
+}
+
+/// Which side of the target the pouring tube hangs on: 1 from the left, -1 from
+/// the right. A tall screen is narrow, so the tube stays toward the middle.
+fn watersort_sim.pour_side(g: watersort_sim.Game, from: u64, to: u64) -> f32 {
+	let home = watersort_sim.tube_center(g, from)
+	let target = watersort_sim.tube_center(g, to)
+	let middle = watersort_sim.design_size(g.tall).x * 0.5
+	if g.tall && std.f32.abs(target.x - middle) > 1.0 {
+		return if target.x > middle { 1.0 } else { -1.0 }
+	}
+	if target.x > home.x { 1.0 } else { -1.0 }
+}
+
+/// Starts directly on one board, skipping the menu.
+pub fn watersort_sim.new_game_at(difficulty: watersort_sim.Difficulty, level: u64) -> watersort_sim.Game {
+	let g = watersort_sim.new_game()
+	g.difficulty = difficulty
+	g.level = level % watersort_sim.level_count(difficulty)
+	reset_level(mut g)
+	g
+}
+
+priv fn easy_cells(level: u64) -> [u8; 28] {
+	let cells: [u8; 28] = [0; 28]
+	let src = level_cells(level)
+	for i in 0..20u64 { cells[i] = src[i] }
+	cells
+}
+
+/// Pours in the shortest solution of the current level.
+pub fn watersort_sim.Game.par(g: watersort_sim.Game) -> u64 {
+	if g.difficulty == .Hard {
+		HARD_SOLUTION_LENGTHS[g.level].to_u64()
+	} else {
+		SOLUTION_LENGTHS[g.level].to_u64()
+	}
+}
+
+/// Three stars for a shortest solution, two within three pours of it, else one.
+pub fn watersort_sim.stars_for(pours: u64, par: u64) -> u8 {
+	if pours <= par { 3u8 } else if pours <= par + 3 { 2u8 } else { 1u8 }
+}
+
+/// How strongly a widget is highlighted, 0 to 1.
+pub fn watersort_sim.Game.glow(g: watersort_sim.Game, widget: watersort_sim.Widget) -> f32 {
+	for entry in g.glows {
+		if entry.widget == widget { return entry.amount }
+	}
+	0.0
+}
+
+priv fn reset_level(mut g: watersort_sim.Game) {
+	g.board = if g.difficulty == .Hard {
+		watersort_sim.Board.from_cells(hard_level_cells(g.level), watersort_sim.HARD_TUBES)
+	} else {
+		watersort_sim.Board.from_cells(easy_cells(g.level), watersort_sim.EASY_TUBES)
+	}
+	g.pour_before = g.board.clone()
+	g.cursor = 0
+	g.selected = .None
+	g.undo.clear()
+	g.queued.clear()
+	g.pouring = false
+	g.pour = watersort_sim.Pour {}
+	g.tubes = [watersort_sim.TubeFx {}; 7]
+	g.level_age = 0.0
+	g.particles.live.clear()
+	set_mode(mut g, .Playing)
+}
+
+priv fn set_mode(mut g: watersort_sim.Game, mode: watersort_sim.Mode) {
+	g.mode = mode
+	g.mode_age = 0.0
+	g.hover = .None
+	g.press = .None
+	// A finger still down must not act on the next screen.
+	g.armed = .None
+	g.glows.clear()
+	match mode {
+		.Menu => { g.focus = .Card { difficulty: g.difficulty } }
+		.Levels => { g.focus = .Cell { index: g.save.next_level(g.levels_tab) } }
+		.Settings => { g.focus = .Music }
+		.Paused => { g.focus = .Resume }
+		.Won => { g.focus = .Next }
+		.Playing => { g.focus = .Tube { slot: g.cursor } }
+	}
+}
+
+priv fn effect(mut g: watersort_sim.Game, sfx: watersort_sim.Sfx, pan: f32 = 0.0) {
+	if !g.save.sound { return }
+	g.cues.push(watersort_sim.Cue.Effect { clip: watersort_sim.clip_index(sfx), pan })
+}
+
+priv fn silence(mut g: watersort_sim.Game) {
+	g.cues.clear()
+	g.cues.push(watersort_sim.Cue.Silence)
+}
+
+priv fn slot_pan(g: watersort_sim.Game, slot: u64) -> f32 {
+	let n = g.board.count()
+	if n <= 1 { return 0.0 }
+	-0.42 + slot.to_f32() / (n - 1).to_f32() * 0.84
+}
+
+priv fn start_pour(mut g: watersort_sim.Game, from: u64, to: u64, amount: u64) {
+	g.pour_before = g.board.clone()
+	g.undo.push(g.board.clone())
+	let color = g.board.top_color(from)
+	g.board.pour(from, to, amount)
+	g.pouring = true
+	g.pour = watersort_sim.Pour { from, to, amount, color }
+	g.selected = .None
+}
+
+priv fn activate_tube(mut g: watersort_sim.Game, slot: u64) {
+	if slot >= g.board.count() { return }
+	if g.pouring {
+		// Never drop a click: remember it and finish the pour sooner.
+		if g.queued.len() < 2 { g.queued.push(slot) }
+		g.pour.speed = 2.5
+		return
+	}
+	if g.selected is .Some(from) {
+		if from == slot {
+			g.selected = .None
+			effect(mut g, .Deselect, slot_pan(g, slot))
+			return
+		}
+		let amount = g.board.pour_amount(from, slot)
+		if amount > 0 {
+			start_pour(mut g, from, slot, amount)
+			return
+		}
+		g.selected = .None
+		g.tubes[slot].shake = watersort_sim.SHAKE_TIME
+		g.tubes[slot].slosh = 5.0
+		effect(mut g, .Invalid, slot_pan(g, slot))
+		return
+	}
+	if g.board.height(slot) == 0 { return }
+	g.selected = .Some(slot)
+	g.tubes[slot].slosh = 6.0
+	effect(mut g, .Select { color: g.board.top_color(slot) }, slot_pan(g, slot))
+}
+
+priv fn undo_move(mut g: watersort_sim.Game) {
+	if g.pouring || g.undo.len() == 0 { return }
+	g.board = g.undo.pop() ?? g.board.clone()
+	g.selected = .None
+	for slot in 0..g.board.count() { g.tubes[slot].slosh = 4.0 }
+	effect(mut g, .Undo)
+}
+
+priv fn restart(mut g: watersort_sim.Game) {
+	reset_level(mut g)
+	silence(mut g)
+	effect(mut g, .Restart)
+}
+
+priv fn enter_menu(mut g: watersort_sim.Game) {
+	g.selected = .None
+	g.pouring = false
+	g.queued.clear()
+	g.particles.live.clear()
+	set_mode(mut g, .Menu)
+	silence(mut g)
+}
+
+priv fn enter_levels(mut g: watersort_sim.Game, difficulty: watersort_sim.Difficulty) {
+	g.levels_tab = difficulty
+	g.pouring = false
+	g.queued.clear()
+	g.particles.live.clear()
+	set_mode(mut g, .Levels)
+	silence(mut g)
+	effect(mut g, .Select { color: 2 })
+}
+
+priv fn start_level(mut g: watersort_sim.Game, difficulty: watersort_sim.Difficulty, level: u64) {
+	g.difficulty = difficulty
+	g.level = level
+	reset_level(mut g)
+	silence(mut g)
+	effect(mut g, .Resume, if difficulty == .Easy { -0.22 } else { 0.22 })
+}
+
+/// Easy loops from level 50 to 1. Hard returns to the menu after its last level.
+priv fn next_level(mut g: watersort_sim.Game) {
+	if g.difficulty == .Hard && g.level + 1 >= HARD_LEVEL_COUNT {
+		enter_menu(mut g)
+		return
+	}
+	let level = (g.level + 1) % watersort_sim.level_count(g.difficulty)
+	let difficulty = g.difficulty
+	start_level(mut g, difficulty, level)
+}
+
+priv fn pause(mut g: watersort_sim.Game) {
+	set_mode(mut g, .Paused)
+	silence(mut g)
+	effect(mut g, .Pause)
+}
+
+priv fn resume(mut g: watersort_sim.Game) {
+	set_mode(mut g, .Playing)
+	effect(mut g, .Resume)
+}
+
+priv fn open_settings(mut g: watersort_sim.Game) {
+	g.settings_return = g.mode
+	set_mode(mut g, .Settings)
+	effect(mut g, .Select { color: 3 })
+}
+
+priv fn close_settings(mut g: watersort_sim.Game) {
+	let back = g.settings_return
+	set_mode(mut g, back)
+	effect(mut g, .Deselect)
+}
+
+priv fn toggle(mut g: watersort_sim.Game, widget: watersort_sim.Widget) {
+	if widget == .Music {
+		g.save.music = !g.save.music
+		if !g.save.music { g.cues.push(watersort_sim.Cue.Silence) }
+	} else if widget == .Sound {
+		g.save.sound = !g.save.sound
+	} else {
+		g.save.motion = !g.save.motion
+	}
+	g.dirty = true
+	effect(mut g, .Select { color: 1 })
+}
+
+priv fn activate(mut g: watersort_sim.Game, widget: watersort_sim.Widget) {
+	g.press = .Some(widget)
+	g.press_age = 0.0
+	match widget {
+		.Card { difficulty } => {
+			let level = g.save.next_level(difficulty)
+			start_level(mut g, difficulty, level)
+		}
+		.LevelSelect => {
+			let difficulty = g.difficulty
+			enter_levels(mut g, difficulty)
+		}
+		.Settings => { open_settings(mut g) }
+		.Quit => { g.quit = true }
+		.Back => {
+			if g.mode == .Settings { close_settings(mut g) } else {
+				enter_menu(mut g)
+			}
+		}
+		.Tab { difficulty } => {
+			g.levels_tab = difficulty
+			effect(mut g, .Select { color: 2 })
+		}
+		.Cell { index } => {
+			let difficulty = g.levels_tab
+			start_level(mut g, difficulty, index)
+		}
+		.Tube { slot } => {
+			g.cursor = slot
+			activate_tube(mut g, slot)
+		}
+		.Pause => { pause(mut g) }
+		.Undo => { undo_move(mut g) }
+		.Restart => { restart(mut g) }
+		.Resume => { resume(mut g) }
+		.Levels => {
+			let difficulty = g.difficulty
+			enter_levels(mut g, difficulty)
+		}
+		.Home => { enter_menu(mut g) }
+		.Next => { next_level(mut g) }
+		.Replay => { restart(mut g) }
+		.Music => { toggle(mut g, widget) }
+		.Sound => { toggle(mut g, widget) }
+		.Motion => { toggle(mut g, widget) }
+	}
+}
+
+priv fn bit(bits: u64, action: u64) -> bool {
+	(bits & (1u64 << action)) != 0
+}
+
+priv fn either(bits: u64, a: u64, b: u64) -> bool {
+	bit(bits, a) || bit(bits, b)
+}
+
+/// The held direction: 0 none, 1 left, 2 right, 3 up, 4 down.
+priv fn direction(down: u64, frame: input.InputFrame) -> u64 {
+	if bit(down, watersort_sim.LEFT) || either(down, watersort_sim.KEY_A, watersort_sim.PAD_LEFT) || frame.axis_x < -STICK_ON { return 1 }
+	if bit(down, watersort_sim.RIGHT) || either(down, watersort_sim.KEY_D, watersort_sim.PAD_RIGHT) || frame.axis_x > STICK_ON { return 2 }
+	if bit(down, watersort_sim.UP) || either(down, watersort_sim.KEY_W, watersort_sim.PAD_UP) || frame.axis_y > STICK_ON { return 3 }
+	if bit(down, watersort_sim.DOWN) || either(down, watersort_sim.KEY_S, watersort_sim.PAD_DOWN) || frame.axis_y < -STICK_ON { return 4 }
+	0
+}
+
+/// Returns the direction to move this tick: on press, then repeating after a delay.
+priv fn repeated(mut g: watersort_sim.Game, dir: u64, dt: f32) -> u64 {
+	if dir == 0 {
+		g.dir_hold = 0
+		return 0
+	}
+	if dir != g.dir_hold {
+		g.dir_hold = dir
+		g.repeat = REPEAT_DELAY
+		return dir
+	}
+	g.repeat -= dt
+	if g.repeat > 0.0 { return 0 }
+	g.repeat = REPEAT_RATE
+	dir
+}
+
+priv fn move_focus(mut g: watersort_sim.Game, dir: u64) {
+	let dx: f32 = if dir == 1 { -1.0 } else if dir == 2 { 1.0 } else { 0.0 }
+	let dy: f32 = if dir == 3 { -1.0 } else if dir == 4 { 1.0 } else { 0.0 }
+	let next = watersort_sim.neighbour(watersort_sim.buttons(g), g.focus, dx, dy)
+	if next == g.focus { return }
+	g.focus = next
+	if next is .Card { difficulty } { g.difficulty = difficulty }
+	effect(mut g, .Deselect)
+}
+
+/// The widget a press that has just ended should activate: the one it started
+/// on, unless the pointer slid off it.
+priv fn tapped(mut g: watersort_sim.Game, at: spatial.Vec2) -> Option<watersort_sim.Widget> {
+	let armed = g.armed
+	g.armed = .None
+	let .Some(widget) = armed else { return .None }
+	if watersort_sim.widget_at(g, at) != .Some(widget) { return .None }
+	.Some(widget)
+}
+
+priv fn pointer_up(mut g: watersort_sim.Game, at: spatial.Vec2) {
+	if tapped(mut g, at) is .Some(widget) {
+		g.focus = widget
+		if widget is .Card { difficulty } { g.difficulty = difficulty }
+		if g.mode != .Won || g.mode_age > watersort_sim.WIN_LOCK { activate(mut g, widget) }
+	}
+}
+
+priv fn menu_input(mut g: watersort_sim.Game, pressed: u64, dir: u64, released: bool, at: spatial.Vec2) {
+	if released {
+		pointer_up(mut g, at)
+		return
+	}
+	let select = bit(pressed, watersort_sim.PAD_SELECT)
+	let start = bit(pressed, watersort_sim.PAD_START)
+	let escape = bit(pressed, watersort_sim.ESCAPE)
+	let confirm = either(pressed, watersort_sim.SPACE, watersort_sim.ENTER)
+		|| either(pressed, watersort_sim.PAD_SOUTH, watersort_sim.PAD_EAST)
+	let again = either(pressed, watersort_sim.KEY_R, watersort_sim.KEY_Y)
+		|| either(pressed, watersort_sim.PAD_NORTH, watersort_sim.PAD_RB)
+
+	match g.mode {
+		.Menu => {
+			if escape || select {
+				g.quit = true
+				return
+			}
+		}
+		.Levels => {
+			if escape || select {
+				enter_menu(mut g)
+				return
+			}
+			if either(pressed, watersort_sim.PAD_LB, watersort_sim.PAD_RB) {
+				g.levels_tab = if g.levels_tab == .Easy { .Hard } else { .Easy }
+				g.focus = .Cell { index: g.save.next_level(g.levels_tab) }
+				effect(mut g, .Select { color: 2 })
+				return
+			}
+		}
+		.Settings => {
+			if escape || select || start {
+				close_settings(mut g)
+				return
+			}
+		}
+		.Paused => {
+			if escape || start || bit(pressed, watersort_sim.KEY_P) {
+				resume(mut g)
+				return
+			}
+			if select {
+				enter_menu(mut g)
+				return
+			}
+			if again {
+				restart(mut g)
+				return
+			}
+		}
+		.Won => {
+			if escape {
+				let difficulty = g.difficulty
+				enter_levels(mut g, difficulty)
+				return
+			}
+			if select {
+				enter_menu(mut g)
+				return
+			}
+			if g.mode_age <= watersort_sim.WIN_LOCK { return }
+			if again {
+				restart(mut g)
+				return
+			}
+		}
+		.Playing => {}
+	}
+
+	if dir != 0 { move_focus(mut g, dir) }
+	if confirm || start {
+		let target = g.focus
+		activate(mut g, target)
+	}
+}
+
+/// Whether the arrows have left the tubes for one of the board's buttons.
+fn watersort_sim.on_button(g: watersort_sim.Game) -> bool {
+	g.focus == .Pause || g.focus == .Undo || g.focus == .Restart
+}
+
+/// Moves over the tubes and the buttons with arrows alone, so that a TV remote
+/// reaches Pause, Undo and Restart.
+priv fn steer(mut g: watersort_sim.Game, dir: u64) {
+	if dir == 0 { return }
+	let n = g.board.count()
+	if watersort_sim.on_button(g) {
+		if (dir == 1 || dir == 2) && g.focus != .Pause {
+			g.focus = if g.focus == .Undo { .Restart } else { .Undo }
+		} else if (dir == 3 && g.focus != .Pause) || (dir == 4 && g.focus == .Pause) {
+			g.focus = .Tube { slot: g.cursor }
+		}
+		return
+	}
+	if dir == 1 { g.cursor = (g.cursor + n - 1) % n }
+	if dir == 2 { g.cursor = (g.cursor + 1) % n }
+	let top = watersort_sim.top_row(n)
+	let upper = !g.tall || g.cursor < top
+	let lower = !g.tall || g.cursor >= top
+	if dir == 3 {
+		if upper { g.focus = .Pause } else { g.cursor -= top }
+	}
+	if dir == 4 {
+		if !lower {
+			g.cursor = top + std.num.min(g.cursor, n - top - 1)
+		} else {
+			// The button under the cursor's side of the screen.
+			let middle = watersort_sim.design_size(g.tall).x * 0.5
+			g.focus = if watersort_sim.tube_center(g, g.cursor).x > middle { .Restart } else { .Undo }
+		}
+	}
+}
+
+priv fn play_input(mut g: watersort_sim.Game, pressed: u64, dir: u64, released: bool, at: spatial.Vec2) {
+	if released {
+		if tapped(mut g, at) is .Some(widget) { activate(mut g, widget) }
+		return
+	}
+	if bit(pressed, watersort_sim.ESCAPE) {
+		if g.selected is .Some(slot) {
+			g.selected = .None
+			effect(mut g, .Deselect, slot_pan(g, slot))
+		} else {
+			pause(mut g)
+		}
+		return
+	}
+	if either(pressed, watersort_sim.PAD_START, watersort_sim.PAD_SELECT) || bit(pressed, watersort_sim.KEY_P) {
+		pause(mut g)
+		return
+	}
+
+	steer(mut g, dir)
+	if either(pressed, watersort_sim.SPACE, watersort_sim.ENTER) || either(pressed, watersort_sim.PAD_SOUTH, watersort_sim.PAD_EAST) {
+		if watersort_sim.on_button(g) {
+			let target = g.focus
+			activate(mut g, target)
+		} else {
+			activate_tube(mut g, g.cursor)
+		}
+	}
+	if either(pressed, watersort_sim.KEY_Z, watersort_sim.KEY_U) || either(pressed, watersort_sim.KEY_X, watersort_sim.BACKSPACE)
+		|| either(pressed, watersort_sim.PAD_WEST, watersort_sim.PAD_LB) {
+		undo_move(mut g)
+	}
+	if either(pressed, watersort_sim.KEY_R, watersort_sim.KEY_Y)
+		|| either(pressed, watersort_sim.PAD_NORTH, watersort_sim.PAD_RB) {
+		restart(mut g)
+	}
+}
+
+priv fn music(mut g: watersort_sim.Game, dt: f32) {
+	g.music_timer -= dt
+	if g.music_timer > 0.0 { return }
+	g.music_timer += MUSIC_STEP
+	if g.save.music { g.cues.push(watersort_sim.Cue.Music { step: g.music_step % watersort_sim.MUSIC_STEPS }) }
+	g.music_step += 1
+}
+
+priv fn mouth(g: watersort_sim.Game, slot: u64) -> spatial.Vec2 {
+	watersort_sim.tube_center(g, slot).add(spatial.Vec2.new(0.0, -watersort_sim.TUBE_HH))
+}
+
+priv fn splash(mut g: watersort_sim.Game) {
+	let hw = watersort_sim.TUBE_HW
+	let hh = watersort_sim.TUBE_HH
+	let slot = g.pour.to
+	let center = watersort_sim.tube_center(g, slot)
+	let outline = watersort_sim.tube_outline(center, 0.0, hw, hh, watersort_sim.TUBE_WALL)
+	let landed = (g.board.height(slot) - g.pour.amount).to_f32() + g.pour.amount.to_f32() * g.pour.flowed()
+	let level = watersort_sim.level_for_area(outline, landed * watersort_sim.unit_area(hw, hh, watersort_sim.TUBE_WALL))
+	g.particles.emit(spatial.Vec2.new(center.x, level), watersort_sim.Burst {
+		shape: .Drop, tint: watersort_sim.liquid_color(g.pour.color),
+		direction: std.f32.PI * 1.5, spread: 1.9, speed: 190.0,
+		gravity: 900.0, life: 0.34, size: 4.5, count: 2,
+	})
+}
+
+priv fn enter_won(mut g: watersort_sim.Game) {
+	set_mode(mut g, .Won)
+	g.selected = .None
+	g.queued.clear()
+	let stars = watersort_sim.stars_for(g.undo.len(), g.par())
+	g.save.record(g.difficulty, g.level, stars)
+	g.dirty = true
+	if g.difficulty == .Hard && g.level + 1 == HARD_LEVEL_COUNT { g.hard_cleared = true }
+	if g.save.motion {
+		// Two cannons from the bottom corners, aimed higher on a narrow screen.
+		let size = watersort_sim.design_size(g.tall)
+		let floor = if g.tall { size.y + 120.0 } else { size.y - 10.0 }
+		let aim: f32 = if g.tall { 1.40 } else { 1.19 }
+		for i in 0..10u64 {
+			let right = i % 2 == 1
+			g.particles.emit(
+				spatial.Vec2.new(if right { size.x - 130.0 } else { 130.0 }, floor),
+				watersort_sim.Burst {
+					shape: .Confetti, tint: watersort_sim.liquid_color((i % 5 + 1).to_u8()),
+					direction: if right { aim - std.f32.PI } else { -aim },
+					spread: if g.tall { 0.55 } else { 0.75 }, speed: if g.tall { 2600.0 } else { 1500.0 },
+					gravity: 620.0, life: 2.6, size: 13.0, count: 16,
+				},
+			)
+		}
+	}
+	silence(mut g)
+	effect(mut g, .Won)
+}
+
+priv fn update_pour(mut g: watersort_sim.Game, dt: f32) {
+	let before = g.pour.t
+	g.pour.t += dt * g.pour.speed
+	let flow_start = watersort_sim.POUR_TRAVEL
+	let flow_end = flow_start + g.pour.flow_time()
+	let to = g.pour.to
+
+	if before < flow_start && g.pour.t >= flow_start {
+		let level = g.board.height(to) - g.pour.amount
+		effect(mut g, .Pour { level, amount: g.pour.amount }, slot_pan(g, to))
+	}
+	if g.pour.t >= flow_start && g.pour.t < flow_end {
+		g.tubes[to].slosh = std.f32.max(g.tubes[to].slosh, 6.0)
+		g.pour.drip -= dt
+		if g.pour.drip <= 0.0 {
+			g.pour.drip = 0.035
+			if g.save.motion { splash(mut g) }
+		}
+	}
+	if before < flow_end && g.pour.t >= flow_end {
+		effect(mut g, .Done, slot_pan(g, to))
+	}
+	if g.pour.t < g.pour.duration() { return }
+
+	g.pouring = false
+	g.tubes[g.pour.from].slosh = 5.0
+	if g.board.is_solved() {
+		enter_won(mut g)
+		return
+	}
+	if g.board.is_complete(to) { effect(mut g, .Tube, slot_pan(g, to)) }
+	if g.queued.len() > 0 {
+		let waiting = std.mem.take(mut g.queued)
+		for slot in waiting { activate_tube(mut g, slot) }
+	}
+}
+
+priv fn update_tubes(mut g: watersort_sim.Game, dt: f32) {
+	for slot in 0..g.board.count() {
+		let selected = if g.selected is .Some(s) { s == slot } else { false }
+		let pointed = if g.hover is .Some(widget) { widget == .Tube { slot } } else { false }
+		let lit = g.mode == .Playing && ((g.keys && g.cursor == slot) || pointed)
+		let target: f32 = if selected { -34.0 } else if lit { -9.0 } else { 0.0 }
+		g.tubes[slot].lift.step(target, dt)
+		g.tubes[slot].slosh *= std.f32.max(1.0 - 3.2 * dt, 0.0)
+		g.tubes[slot].phase += 11.0 * dt
+		g.tubes[slot].shake = std.f32.max(g.tubes[slot].shake - dt, 0.0)
+
+		let filling = g.pouring && g.pour.to == slot
+		if !g.board.is_complete(slot) || filling {
+			g.tubes[slot].cork = -1.0
+			continue
+		}
+		if g.tubes[slot].cork < 0.0 {
+			g.tubes[slot].cork = 0.0
+			if g.save.motion {
+				g.particles.emit(mouth(g, slot), watersort_sim.Burst {
+					shape: .Sparkle, tint: watersort_sim.liquid_color(g.board.cell(slot, 0)),
+					direction: std.f32.PI * 1.5, spread: 2.6, speed: 260.0,
+					gravity: 260.0, life: 0.8, size: 11.0, count: 18,
+				})
+			}
+		} else {
+			g.tubes[slot].cork += dt
+		}
+	}
+}
+
+priv fn update_glows(mut g: watersort_sim.Game, dt: f32) {
+	let list = watersort_sim.buttons(g)
+	let next: Vec<watersort_sim.Glow> = []
+	for button in list {
+		let widget = button.widget
+		let hovered = if g.hover is .Some(h) { h == widget } else { false }
+		let focused = g.keys && g.mode != .Playing && g.focus == widget
+		let target: f32 = if hovered || focused { 1.0 } else { 0.0 }
+		let amount = g.glow(widget) + (target - g.glow(widget)) * std.f32.min(dt * 18.0, 1.0)
+		if amount > 0.001 { next.push(watersort_sim.Glow { widget, amount }) }
+	}
+	g.glows = move next
+}
+
+/// Advances the game by one tick of `dt` seconds.
+pub fn watersort_sim.step(mut g: watersort_sim.Game, frame: input.InputFrame, dt: f32) {
+	let down = frame.action_bits
+	let pressed = down & ~g.held
+	g.held = down
+	let is_down = (frame.pointer_buttons & watersort_sim.MOUSE) != 0
+	let was_down = (g.held_mouse & watersort_sim.MOUSE) != 0
+	let clicked = is_down && !was_down
+	let released = was_down && !is_down
+	g.held_mouse = frame.pointer_buttons
+	let at = spatial.Vec2.new(frame.pointer_x, frame.pointer_y)
+
+	// Start + Select quits from every screen, for handhelds.
+	if bit(pressed, watersort_sim.PAD_SELECT) && bit(down, watersort_sim.PAD_START) {
+		g.quit = true
+		return
+	}
+
+	let moved = g.have_pointer && (at.sub(g.pointer).len() > 0.5 || clicked)
+	g.pointer = at
+	g.have_pointer = true
+	let held_dir = direction(down, frame)
+	if pressed != 0 || held_dir != 0 { g.keys = true }
+	if moved || clicked {
+		g.keys = false
+		g.hover = watersort_sim.widget_at(g, at)
+		if g.hover is .Some(widget) {
+			if g.mode != .Playing {
+				g.focus = widget
+				if widget is .Card { difficulty } { g.difficulty = difficulty }
+			}
+		}
+	}
+
+	if clicked { g.armed = watersort_sim.widget_at(g, at) }
+
+	g.time += dt
+	g.mode_age += dt
+	g.press_age += dt
+	if g.mode != .Paused && g.mode != .Won { music(mut g, dt) }
+
+	let dir = repeated(mut g, held_dir, dt)
+	if g.mode == .Playing {
+		play_input(mut g, pressed, dir, released, at)
+	} else {
+		menu_input(mut g, pressed, dir, released, at)
+	}
+
+	if g.mode != .Paused && g.mode != .Settings {
+		g.age += dt
+		g.level_age += dt
+		g.particles.update(dt)
+		if g.pouring && g.mode == .Playing { update_pour(mut g, dt) }
+		update_tubes(mut g, dt)
+	}
+	update_glows(mut g, dt)
+}

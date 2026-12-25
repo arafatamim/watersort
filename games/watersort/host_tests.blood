@@ -1,0 +1,124 @@
+namespace watersort;
+
+priv fn poll_at(x: f32, y: f32, width: u32, height: u32) -> platform_native.PollResult {
+	let frame = input.InputFrame.empty(0)
+	frame.pointer_x = x
+	frame.pointer_y = y
+	frame.pointer_buttons = watersort_sim.MOUSE
+	platform_native.PollResult { should_close: false, resized: false, width, height, frame }
+}
+
+test "window pointer maps to design coordinates, margins included" {
+	let pad = input.GamepadState.disconnected()
+
+	let corner = to_frame(poll_at(-1.0, 1.0, 1280, 800), pad, watersort_kit.viewport(1280, 800))
+	assert std.f32.abs(corner.pointer_x) < 0.01
+	assert std.f32.abs(corner.pointer_y) < 0.01
+	assert corner.pointer_buttons == watersort_sim.MOUSE
+
+	// 1600x800 has 160 px margins left and right.
+	let wide = to_frame(poll_at(-0.8, 0.0, 1600, 800), pad, watersort_kit.viewport(1600, 800))
+	assert std.f32.abs(wide.pointer_x) < 0.01
+	assert std.f32.abs(wide.pointer_y - 400.0) < 0.01
+	assert std.f32.abs(watersort_kit.view_rect(watersort_kit.viewport(1600, 800)).x + 160.0) < 0.01
+}
+
+test "keys, gamepad buttons and the stick reach their actions" {
+	let keys = input.HidKeys.empty()
+	keys.set(80u8)
+	keys.set(29u8)
+	assert key_actions(keys) == (1u64 << watersort_sim.LEFT) | (1u64 << watersort_sim.KEY_Z)
+
+	let pad = input.GamepadState { connected: true, ly: -1.0 }
+	pad.set_button(input.PAD_SOUTH)
+	pad.set_button(input.PAD_START)
+	assert pad_actions(pad) == (1u64 << watersort_sim.PAD_SOUTH) | (1u64 << watersort_sim.PAD_START)
+	// Pushing the stick up reads as up.
+	assert to_frame(poll_at(0.0, 0.0, 1280, 800), pad, watersort_kit.viewport(1280, 800)).axis_y > 0.5
+}
+
+test "fonts load into one atlas and shapes encode to six vertices each" {
+	provide { std.sys.Host, platform_native.FontShim } {
+		let found = load_fonts(asset_dir(""))
+		assert found is .Some
+		let .Some(fonts) = found else { return }
+		assert fonts.rgba.len() == 1152 * 864 * 4
+		assert fonts.metrics.advances.len() == watersort_sim.GLYPHS * 2
+
+		let baked = watersort_kit.unpack_fonts(watersort_kit.pack_fonts(fonts))
+		assert baked is .Some
+		if baked is .Some(back) {
+			assert back.metrics.advances.len() == fonts.metrics.advances.len()
+			for i in 0..1152u64 * 864 { assert back.rgba[i * 4 + 3] == fonts.rgba[i * 4 + 3] }
+		}
+
+		let canvas = watersort_sim.Canvas.new(
+			watersort_sim.Metrics { advances: fonts.metrics.advances.clone() },
+			watersort_kit.view_rect(watersort_kit.viewport(1280, 800)),
+		)
+		watersort_sim.paint(watersort_sim.new_game(), mut canvas)
+		let bytes = std.bytes.Bytes.new()
+		let vertices = watersort_kit.encode(canvas.prims, watersort_kit.viewport(1280, 800), mut bytes)
+		// Six each, six more to copy the backdrop texture to the screen, and
+		// three more quads for a box or ring drawn as a frame around its hole.
+		let holed: u64 = 0
+		for p in canvas.prims {
+			let framed = p.kind == watersort_sim.KIND_BOX || p.kind == watersort_sim.KIND_RING
+			if framed && p.params[2] > 0.0 && p.params[3] > 0.0 { holed += 1 }
+		}
+		assert holed > 0
+		assert vertices.to_u64() == (canvas.prims.len() + 1 + holed * 3) * 6
+		assert bytes.len() == vertices.to_u64() * watersort_kit.STRIDE.to_u64()
+	}
+}
+
+test "the save file is written and read back" {
+	provide { std.sys.Host } {
+		let dir = "/tmp/watersort-bloody-test-${std.sys.Clock.now()}"
+		let path = "$dir/nested/save.txt"
+		assert watersort_kit.load_save(path).easy[3] == 0
+		let save = watersort_sim.Save {}
+		save.easy[3] = 2
+		save.sound = false
+		watersort_kit.store_save(path, save)
+		let back = watersort_kit.load_save(path)
+		assert back.easy[3] == 2 && !back.sound
+		std.sys.Fs.remove(path)?
+	}
+}
+
+test "every sound effect clip loads" {
+	assert watersort_sim.clip_index(.Won) == watersort_sim.CLIPS.len() - 1
+	provide { std.sys.Host } {
+		for i in 0..watersort_sim.CLIPS.len() {
+			let bytes = std.sys.Fs.read(std.path.join(asset_dir(""), "${watersort_sim.CLIPS[i]}.wav"))?
+			assert assets.decode_wav_pcm(bytes.view_of()) is .Some
+		}
+	}
+}
+
+test "the music loop renders audible, unclipped steps" {
+	let audible: u64 = 0
+	for step in 0..watersort_sim.MUSIC_STEPS {
+		let pcm = watersort_sim.music_clip(step)
+		assert pcm.len() % 2 == 0
+		let peak: f32 = 0.0
+		for i in 0..pcm.len() { peak = std.f32.max(peak, std.f32.abs(pcm[i])) }
+		assert peak <= 1.0
+		if peak > 0.01 { audible += 1 }
+	}
+	assert audible > 16
+}
+
+test "a save named without a folder is written" {
+    provide { std.sys.Host } {
+        let path = "watersort-bloody-test-${std.sys.Clock.now()}.txt"
+        let save = watersort_sim.Save {}
+        save.easy[2] = 3
+        watersort_kit.store_save(path, save)
+        assert watersort_kit.load_save(path).easy[2] == 3
+        try { std.sys.Fs.remove(path)? } catch {
+            std.sys.IoError { .. } => assert false,
+        }
+    }
+}

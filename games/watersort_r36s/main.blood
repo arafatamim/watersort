@@ -1,0 +1,128 @@
+namespace watersort_r36s;
+
+// The host for the R36S and similar Linux handhelds. `csrc/host.c` owns the
+// screen and the buttons through SDL3 and Vulkan; sound goes to ALSA through
+// the engine's mixer. It runs from its own folder, where the sounds, the baked
+// fonts and the save file live.
+
+priv const TICK_NS: u64 = 8_333_333
+priv const DT: f32 = 1.0 / 120.0
+priv const SAVE: str = "save.txt"
+/// Where the pointer rests, since there is none.
+priv const AWAY: f32 = -10000.0
+// What `Console.poll` adds to the buttons when the game should close.
+priv const QUIT_BIT: u32 = 0x80000000
+
+pub extern service Console {
+	fn open() -> u32 = "wsr_open"
+	fn close() = "wsr_close"
+	fn width() -> u32 = "wsr_width"
+	fn height() -> u32 = "wsr_height"
+	fn atlas(rgba: [u8], width: u32, height: u32) -> u32 = "wsr_atlas"
+	fn draw(vertices: [u8], count: u32) -> u32 = "wsr_draw"
+	fn poll(mut axes: [f32]) -> u32 = "wsr_poll"
+}
+
+priv fn to_frame(buttons: u32, axes: [f32; 2]) -> input.InputFrame {
+	let frame = input.InputFrame.empty(0)
+	frame.action_bits = watersort_kit.handheld_actions(buttons)
+	frame.axis_x = axes[0]
+	// SDL sticks report down as positive.
+	frame.axis_y = -axes[1]
+	frame.pointer_x = AWAY
+	frame.pointer_y = AWAY
+	frame
+}
+
+/// Runs until the player quits. Returns false when the screen stops working.
+priv fn frames(mut mixer: watersort_kit.Mixer, mut g: watersort_sim.Game, mut canvas: watersort_sim.Canvas) -> bool
+	needs { watersort_r36s.Console, audio_api.Audio, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+{
+	let bytes = std.bytes.Bytes.with_capacity(1_000_000u64)
+	let axes: [f32; 2] = [0.0; 2]
+	let last = std.sys.Clock.now()
+	let owed: u64 = TICK_NS
+	// Frame rate goes to the log every few seconds.
+	let counted: u64 = 0
+	let since = last
+	while !g.quit {
+		let buttons = watersort_r36s.Console.poll(mut axes)
+		if (buttons & QUIT_BIT) != 0 { break }
+		let v = watersort_kit.viewport(watersort_r36s.Console.width(), watersort_r36s.Console.height())
+		let frame = to_frame(buttons, axes)
+		let now = std.sys.Clock.now()
+		// After a stall, drop time rather than replaying it all at once.
+		owed += std.num.min(now - last, 100_000_000u64)
+		last = now
+		while owed >= TICK_NS && !g.quit {
+			watersort_sim.step(mut g, frame, DT)
+			watersort_kit.play_cues(mut mixer, mut g)
+			owed -= TICK_NS
+		}
+		if g.dirty {
+			watersort_kit.store_save(SAVE, g.save)
+			g.dirty = false
+		}
+
+		canvas.prims.clear()
+		canvas.view = watersort_kit.view_rect(v)
+		watersort_sim.paint(g, mut canvas)
+		let vertices = watersort_kit.encode(canvas.prims, v, mut bytes)
+		if watersort_r36s.Console.draw(bytes.view_of(), vertices) == 0 { return false }
+
+		counted += 1
+		if counted == 300 {
+			let fps = counted * 1_000_000_000 / std.num.max(now - since, 1u64)
+			std.sys.Stdio.eprintln("watersort: $fps frames per second")
+			counted = 0
+			since = now
+		}
+	}
+	true
+}
+
+priv fn play(mut mixer: watersort_kit.Mixer) -> u8
+	needs { watersort_r36s.Console, audio_api.Audio, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+{
+	let data: Vec<u8> = try { std.sys.Fs.read("fonts.bin")? } catch {
+		std.sys.IoError { .. } => [],
+	}
+	let .Some(fonts) = watersort_kit.unpack_fonts(data) else {
+		std.sys.Stdio.eprintln("watersort: cannot load fonts.bin")
+		return 1u8
+	}
+	if watersort_r36s.Console.open() == 0 { return 1u8 }
+	defer watersort_r36s.Console.close()
+	if watersort_r36s.Console.atlas(fonts.rgba.view_of(), 1152, 864) == 0 { return 1u8 }
+
+	let g = watersort_sim.new_game()
+	g.save = watersort_kit.load_save(SAVE)
+	// The d-pad is the only way to point, so show where it is from the start.
+	g.keys = true
+	g.handheld = true
+	let v = watersort_kit.viewport(watersort_r36s.Console.width(), watersort_r36s.Console.height())
+	let canvas = watersort_sim.Canvas.new(
+		watersort_sim.Metrics { advances: fonts.metrics.advances.clone() }, watersort_kit.view_rect(v),
+	)
+	let drew = frames(mut mixer, mut g, mut canvas)
+	if g.dirty { watersort_kit.store_save(SAVE, g.save) }
+	if drew { 0u8 } else { 1u8 }
+}
+
+priv fn run() -> u8
+	needs { watersort_r36s.Console, audio_native.AudioShim, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+{
+	let audio = audio_native.device_init(true)
+	defer audio_native.device_shutdown(audio)
+	std.sys.Stdio.eprintln("watersort: audio backend ${audio_native.backend_name(audio)}")
+	provide { audio_native.Audio.Native(audio) } {
+		let mixer = watersort_kit.load_mixer(".")
+		play(mut mixer)
+	}
+}
+
+pub fn watersort_r36s.main() -> u8 {
+	provide { std.sys.Host } {
+		provide { watersort_r36s.Console, audio_native.AudioShim } { run() }
+	}
+}

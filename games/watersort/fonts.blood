@@ -1,0 +1,52 @@
+namespace watersort;
+
+// Desktop-only work: rasterizing the TTFs and reading rendered pixels back.
+
+priv const SDF_SPREAD: u32 = 8
+
+/// Rasterizes both weights into one distance-field atlas, heavy above light.
+priv fn load_fonts(dir: str) -> Option<watersort_kit.Fonts> needs { platform_native.FontShim } {
+	let fonts = watersort_kit.Fonts { rgba: [], metrics: watersort_sim.Metrics { advances: [] } }
+	for name in ["fredoka-600.ttf", "fredoka-500.ttf"] {
+		let path = std.path.join(dir, "fonts/$name")
+		let .Some(data) = platform_native.load_ttf_font_sdf_atlas(path, watersort_sim.FONT_PX.to_u32(), SDF_SPREAD) else {
+			return .None
+		}
+		for byte in data.texture.rgba { fonts.rgba.push(byte) }
+		for advance in data.advances { fonts.metrics.advances.push(advance) }
+	}
+	.Some(fonts)
+}
+
+/// Copies an RGBA8 render target back to tightly packed bytes.
+priv fn read_pixels(target: gpu_api.Texture, width: u32, height: u32) -> Vec<u8> needs { gpu_api.Gpu } fails { gpu_api.Error } {
+	let row = width * 4
+	let stride = (row + 255) / 256 * 256
+	let size = stride.to_u64() * height.to_u64()
+	let buffer = gpu_api.Gpu.create_buffer(gpu_api.BufferDesc {
+		size,
+		usage: gpu_api.BUF_MAP_READ | gpu_api.BUF_COPY_DST,
+	})?
+	defer gpu_api.Gpu.destroy_buffer(move buffer)
+
+	let encoder = gpu_api.Gpu.begin_encoder()
+	gpu_api.Gpu.copy_tex_to_buf(mut encoder, target, buffer, gpu_api.RowLayout {
+		offset: 0, bytes_per_row: stride, rows_per_image: height,
+	})
+	let commands = gpu_api.Gpu.finish(move encoder)
+	let fence = gpu_api.Gpu.submit(move commands)?
+	gpu_api.Gpu.release_fence(move fence)
+
+	let ticket = gpu_api.Gpu.request_readback(buffer, 0, size)?
+	let padded: Vec<u8> = Vec.with_capacity<u8>(size)
+	for _ in 0..size { padded.push(0u8) }
+	let poll = gpu_api.Gpu.poll_readback(move ticket, mut padded.items.slice_mut(0u64, size))
+	let _ = gpu_api.readback_finish(move poll)
+
+	let pixels: Vec<u8> = Vec.with_capacity<u8>(row.to_u64() * height.to_u64())
+	for y in 0..height.to_u64() {
+		let base = y * stride.to_u64()
+		for x in 0..row.to_u64() { pixels.push(padded[base + x]) }
+	}
+	pixels
+}

@@ -1,0 +1,512 @@
+namespace watersort;
+
+// Native host: window, keyboard, mouse, gamepad, audio and the save file around
+// the `watersort_sim` rules.
+//
+//   watersort [--fullscreen] [--portrait] [--mute] [--assets DIR] [--save FILE] [--frames N]
+//   watersort --bake-fonts FILE
+//   watersort --shot out.png [--scene NAME] [--at TICKS] [--portrait | --handheld]
+
+priv const TICK_NS: u64 = 8_333_333
+priv const DT: f32 = 1.0 / 120.0
+
+priv struct Options {
+	fullscreen: bool
+	/// Open a tall window, or render a phone-shaped screenshot.
+	portrait: bool
+	/// Render a screenshot as a 640x480 handheld shows it.
+	handheld: bool
+	mute: bool
+	frames: u64
+	bake: str
+	assets: str
+	save: str
+	shot: str
+	scene: str
+	at: u64
+}
+
+priv fn usage() -> str {
+	"usage: watersort [--fullscreen] [--portrait] [--mute] [--assets DIR] [--save FILE] [--frames N] [--shot PNG [--scene NAME] [--at TICKS] [--handheld]]"
+}
+
+priv fn parse_count(text: str) -> Option<u64> {
+	try { .Some(std.num.parse_u64(text)?) } catch {
+		std.Malformed { .. } => .None,
+		std.Overflow { .. } => .None,
+	}
+}
+
+priv fn parse_options(args: Vec<str>) -> Option<Options> {
+	let o = Options { fullscreen: false, portrait: false, handheld: false, mute: false, frames: 0, bake: "", assets: "", save: "", shot: "", scene: "title", at: 60 }
+	let i: u64 = 0
+	while i < args.len() {
+		let a = args[i].clone()
+		let value = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+		if a == "--fullscreen" {
+			o.fullscreen = true
+		} else if a == "--portrait" {
+			o.portrait = true
+		} else if a == "--handheld" {
+			o.handheld = true
+		} else if a == "--mute" {
+			o.mute = true
+		} else if value.is_empty() {
+			return .None
+		} else {
+			if a == "--frames" {
+				let .Some(n) = parse_count(value) else { return .None }
+				o.frames = n
+			} else if a == "--at" {
+				let .Some(n) = parse_count(value) else { return .None }
+				o.at = n
+			} else if a == "--bake-fonts" {
+				o.bake = value
+			} else if a == "--assets" {
+				o.assets = value
+			} else if a == "--save" {
+				o.save = value
+			} else if a == "--shot" {
+				o.shot = value
+			} else if a == "--scene" {
+				o.scene = value
+			} else {
+				return .None
+			}
+			i += 1
+		}
+		i += 1
+	}
+	.Some(o)
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+priv fn asset_dir(requested: str) -> str needs { std.sys.Fs } {
+	if !requested.is_empty() { return requested.clone() }
+	let in_repo = "games/watersort/assets"
+	let found = try { std.sys.Fs.exists(in_repo)? } catch {
+		std.sys.IoError { .. } => false,
+	}
+	if found { in_repo } else { "assets" }
+}
+
+/// The folder holding the save file, or empty when the user has no home.
+priv fn data_dir() -> str needs { std.sys.Env } {
+	if std.sys.Env.var("XDG_DATA_HOME") is .Some(base) {
+		if !base.is_empty() { return "$base/watersort-bloody" }
+	}
+	match std.sys.Env.var("HOME") {
+		.Some(home) => "$home/.local/share/watersort-bloody",
+		.None => "",
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+
+/// USB HID usage codes, which `poll_input` reports on every platform.
+priv fn key_actions(keys: input.HidKeys) -> u64 {
+	let bits: u64 = 0
+	let map: [(u8, u64); 18] = [
+		(80, watersort_sim.LEFT), (79, watersort_sim.RIGHT),
+		(82, watersort_sim.UP), (81, watersort_sim.DOWN),
+		(4, watersort_sim.KEY_A), (7, watersort_sim.KEY_D),
+		(26, watersort_sim.KEY_W), (22, watersort_sim.KEY_S),
+		(44, watersort_sim.SPACE), (40, watersort_sim.ENTER),
+		(41, watersort_sim.ESCAPE), (19, watersort_sim.KEY_P),
+		(29, watersort_sim.KEY_Z), (24, watersort_sim.KEY_U),
+		(27, watersort_sim.KEY_X), (42, watersort_sim.BACKSPACE),
+		(21, watersort_sim.KEY_R), (28, watersort_sim.KEY_Y)
+	]
+	for i in 0..18u64 {
+		let (code, action) = map[i]
+		if keys.is_set(code) { bits |= 1u64 << action }
+	}
+	bits
+}
+
+priv fn pad_actions(pad: input.GamepadState) -> u64 {
+	let bits: u64 = 0
+	let map: [(u32, u64); 12] = [
+		(input.PAD_DPAD_LEFT, watersort_sim.PAD_LEFT), (input.PAD_DPAD_RIGHT, watersort_sim.PAD_RIGHT),
+		(input.PAD_DPAD_UP, watersort_sim.PAD_UP), (input.PAD_DPAD_DOWN, watersort_sim.PAD_DOWN),
+		(input.PAD_SOUTH, watersort_sim.PAD_SOUTH), (input.PAD_EAST, watersort_sim.PAD_EAST),
+		(input.PAD_WEST, watersort_sim.PAD_WEST), (input.PAD_NORTH, watersort_sim.PAD_NORTH),
+		(input.PAD_LB, watersort_sim.PAD_LB), (input.PAD_RB, watersort_sim.PAD_RB),
+		(input.PAD_START, watersort_sim.PAD_START), (input.PAD_SELECT, watersort_sim.PAD_SELECT)
+	]
+	for i in 0..12u64 {
+		let (button, action) = map[i]
+		if pad.has_button(button) { bits |= 1u64 << action }
+	}
+	bits
+}
+
+priv fn first_pad(pads: platform_native.GamepadManager) -> input.GamepadState needs { platform_native.GamepadShim } {
+	platform_native.gamepad_poll(pads)
+	for slot in 0u32..4u32 {
+		let state = platform_native.gamepad_state(pads, slot)
+		if state.connected { return state }
+	}
+	input.GamepadState.disconnected()
+}
+
+/// Turns the window's pointer (-1..1, y up) into design coordinates.
+priv fn to_frame(poll: platform_native.PollResult, pad: input.GamepadState, v: watersort_kit.Viewport) -> input.InputFrame {
+	let frame = input.InputFrame.empty(0)
+	frame.action_bits = key_actions(poll.hid_keys) | pad_actions(pad)
+	frame.axis_x = if pad.connected { pad.lx } else { 0.0 }
+	// Linux sticks report down as positive.
+	frame.axis_y = if pad.connected { -pad.ly } else { 0.0 }
+	let px = (poll.frame.pointer_x + 1.0) * 0.5 * v.width.to_f32()
+	let py = (1.0 - poll.frame.pointer_y) * 0.5 * v.height.to_f32()
+	frame.pointer_x = (px - v.ox) / v.scale
+	frame.pointer_y = (py - v.oy) / v.scale
+	frame.pointer_buttons = poll.frame.pointer_buttons
+	frame
+}
+
+// ---------------------------------------------------------------------------
+// Screenshots
+// ---------------------------------------------------------------------------
+
+priv fn ticks(mut g: watersort_sim.Game, frame: input.InputFrame, count: u64) {
+	for _ in 0..count { watersort_sim.step(mut g, frame, DT) }
+}
+
+priv fn click(mut g: watersort_sim.Game, widget: watersort_sim.Widget) {
+	let .Some(r) = watersort_sim.rect_of(g, widget) else { return }
+	let frame = input.InputFrame.empty(0)
+	frame.pointer_x = r.center().x
+	frame.pointer_y = r.center().y
+	frame.pointer_buttons = watersort_sim.MOUSE
+	ticks(mut g, frame, 1)
+	frame.pointer_buttons = 0
+	ticks(mut g, frame, 1)
+}
+
+priv fn key(mut g: watersort_sim.Game, action: u64) {
+	let frame = input.InputFrame.empty(0)
+	frame.action_bits = 1u64 << action
+	ticks(mut g, frame, 1)
+	ticks(mut g, input.InputFrame.empty(0), 1)
+}
+
+/// A game posed for one screenshot, with some sample progress.
+priv fn scene_game(name: str, at: u64, tall: bool) -> watersort_sim.Game {
+	let idle = input.InputFrame.empty(0)
+	let g = if name == "hard" {
+		watersort_sim.new_game_at(.Hard, 2)
+	} else if name == "title" || name == "levels" || name == "levels-hard" || name == "settings" {
+		watersort_sim.new_game()
+	} else {
+		watersort_sim.new_game_at(.Easy, 4)
+	}
+	watersort_sim.set_tall(mut g, tall)
+	let sample: [u8; 7] = [3, 3, 2, 3, 0, 1, 3]
+	for i in 0..7u64 { g.save.easy[i] = sample[i] }
+	g.save.hard[0] = 2
+	ticks(mut g, idle, 110)
+
+	if name == "levels" || name == "levels-hard" {
+		click(mut g, .LevelSelect)
+		if name == "levels-hard" { click(mut g, .Tab { difficulty: .Hard }) }
+		ticks(mut g, idle, at)
+	} else if name == "settings" {
+		click(mut g, .Settings)
+		ticks(mut g, idle, at)
+	} else if name == "select" || name == "hard" {
+		click(mut g, .Tube { slot: 2 })
+		ticks(mut g, idle, at)
+	} else if name == "pour" {
+		click(mut g, .Tube { slot: 2 })
+		ticks(mut g, idle, 30)
+		click(mut g, .Tube { slot: 4 })
+		ticks(mut g, idle, at)
+	} else if name == "pour-left" {
+		// Tube 1's last unit goes left into tube 0.
+		let moves: [(u64, u64); 4] = [(2, 4), (1, 3), (0, 3), (1, 4)]
+		for i in 0..4u64 {
+			let (from, to) = moves[i]
+			click(mut g, .Tube { slot: from })
+			click(mut g, .Tube { slot: to })
+			ticks(mut g, idle, 130)
+		}
+		click(mut g, .Tube { slot: 1 })
+		ticks(mut g, idle, 30)
+		click(mut g, .Tube { slot: 0 })
+		ticks(mut g, idle, at)
+	} else if name == "pause" {
+		key(mut g, watersort_sim.KEY_P)
+		ticks(mut g, idle, at)
+	} else if name == "won" {
+		// The six-pour solution of Easy level 5.
+		let moves: [(u64, u64); 6] = [(2, 4), (1, 3), (0, 3), (1, 4), (1, 0), (2, 0)]
+		for i in 0..6u64 {
+			let (from, to) = moves[i]
+			click(mut g, .Tube { slot: from })
+			click(mut g, .Tube { slot: to })
+			ticks(mut g, idle, if i < 5 { 130 } else { 0 })
+		}
+		ticks(mut g, idle, 110 + at)
+	}
+	g
+}
+
+priv fn screenshot(o: Options, fonts: watersort_kit.Fonts) -> u8
+	needs { gpu_native.NativeShim, std.sys.Fs, std.sys.Stdio }
+	fails { gpu_api.Error, std.sys.IoError }
+{
+	let width: u32 = if o.portrait { 1080 } else if o.handheld { 640 } else { 1280 }
+	let height: u32 = if o.portrait { 2340 } else if o.handheld { 480 } else { 800 }
+	let dev = gpu_native.device_init(false)?
+	defer gpu_native.device_shutdown(dev)
+	let g = scene_game(o.scene, o.at, o.portrait)
+	g.handheld = o.handheld
+	if o.handheld { g.keys = true }
+	let v = watersort_kit.viewport(width, height)
+	let canvas = watersort_sim.Canvas.new(watersort_sim.Metrics { advances: fonts.metrics.advances.clone() }, watersort_kit.view_rect(v))
+	watersort_sim.paint(g, mut canvas)
+	let bytes = std.bytes.Bytes.new()
+	let vertices = watersort_kit.encode(canvas.prims, v, mut bytes)
+
+	provide { gpu_native.Gpu.Native(dev) } {
+		let shader = gpu_api.Gpu.compile_shader(.Wgsl, watersort_kit.SHADER)?
+		defer gpu_api.Gpu.destroy_shader(move shader)
+		let pipeline = watersort_kit.create_pipeline(shader, .Rgba8Unorm)?
+		defer gpu_api.Gpu.destroy_render_pipeline(move pipeline)
+		let vbuf = gpu_api.Gpu.create_buffer(gpu_api.BufferDesc {
+			size: watersort_kit.VBUF_SIZE, usage: gpu_api.BUF_VERTEX | gpu_api.BUF_COPY_DST,
+		})?
+		defer gpu_api.Gpu.destroy_buffer(move vbuf)
+		let atlas = watersort_kit.create_atlas(fonts.rgba)?
+		defer gpu_api.Gpu.destroy_texture(move atlas)
+		let bind = watersort_kit.bind_texture(atlas)
+		defer gpu_api.Gpu.destroy_bind_group(move bind)
+		let backdrop = watersort_kit.create_backdrop(.Rgba8Unorm)?
+		defer gpu_api.Gpu.destroy_texture(move backdrop)
+		let copy = watersort_kit.bind_texture(backdrop)
+		defer gpu_api.Gpu.destroy_bind_group(move copy)
+		let target = gpu_api.Gpu.create_texture(gpu_api.TextureDesc {
+			width, height, format: .Rgba8Unorm,
+			usage: gpu_api.TEX_RENDER_ATTACHMENT | gpu_api.TEX_COPY_SRC,
+		})?
+		defer gpu_api.Gpu.destroy_texture(move target)
+		watersort_kit.draw(pipeline, mut vbuf, bind, backdrop.target(), copy, target.target(), bytes, vertices)?
+		let pixels = read_pixels(target, width, height)?
+		std.sys.Fs.write(o.shot, render.encode_png_rgba8(width, height, pixels.view_of()))?
+	}
+
+	let errors = gpu_native.device_error_count(dev)
+	std.sys.Stdio.eprintln("watersort: wrote ${o.shot} (${canvas.prims.len()} shapes, wgpu_errors=$errors)")
+	if errors == 0u32 { 0u8 } else { 1u8 }
+}
+
+// ---------------------------------------------------------------------------
+// Window loop
+// ---------------------------------------------------------------------------
+
+priv fn attach(dev: u64, handle: platform_native.RawWindowHandle) -> bool needs { gpu_native.NativeShim } {
+	match handle {
+		.Wayland { display, surface, width, height } => gpu_native.attach_wayland_surface(dev, display, surface, width, height),
+		.X11 { display, window, width, height } => gpu_native.attach_x11_surface(dev, display, window, width, height),
+		.Metal { layer, width, height } => gpu_native.attach_metal_surface(dev, layer, width, height),
+		.Win32 { hinstance, hwnd, width, height } => gpu_native.attach_win32_surface(dev, hinstance, hwnd, width, height),
+		.Headless { .. } => false,
+	}
+}
+
+/// Runs until the window closes or the game quits. Returns the frames drawn.
+priv fn frames(
+	o: Options,
+	save_path: str,
+	mut mixer: watersort_kit.Mixer,
+	win: platform_native.NativeWindow,
+	pads: platform_native.GamepadManager,
+	mut g: watersort_sim.Game,
+	mut canvas: watersort_sim.Canvas,
+	pipeline: gpu_api.Pipeline,
+	mut vbuf: gpu_api.Buffer,
+	bind: gpu_api.BindGroup,
+	backdrop: gpu_api.TargetRef,
+	copy: gpu_api.BindGroup,
+	format: gpu_api.TextureFormat,
+	first_width: u32,
+	first_height: u32,
+) -> u64
+	needs { gpu_api.Gpu, platform_native.WindowShim, platform_native.GamepadShim, audio_api.Audio, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+	fails { gpu_api.Error }
+{
+	let width = first_width
+	let height = first_height
+	let bytes = std.bytes.Bytes.with_capacity(1_000_000u64)
+	let drawn: u64 = 0
+	let last = std.sys.Clock.now()
+	let owed: u64 = TICK_NS
+	while !g.quit && (o.frames == 0 || drawn < o.frames) {
+		let poll = platform_native.poll_input(win, 0)
+		if poll.should_close { break }
+		if poll.occluded {
+			std.sys.Clock.sleep(std.time.millis(30))
+			last = std.sys.Clock.now()
+			continue
+		}
+		if poll.width > 0 && poll.height > 0 && (poll.width != width || poll.height != height) {
+			width = poll.width
+			height = poll.height
+			gpu_api.Gpu.configure_swapchain(gpu_api.SwapchainDesc { width, height, format, vsync: true })?
+		}
+
+		let v = watersort_kit.viewport(width, height)
+		watersort_sim.set_tall(mut g, v.tall)
+		let frame = to_frame(poll, first_pad(pads), v)
+		let now = std.sys.Clock.now()
+		// After a stall, drop time rather than replaying it all at once.
+		owed += std.num.min(now - last, 100_000_000u64)
+		last = now
+		while owed >= TICK_NS && !g.quit {
+			watersort_sim.step(mut g, frame, DT)
+			watersort_kit.play_cues(mut mixer, mut g)
+			owed -= TICK_NS
+		}
+		if g.dirty {
+			watersort_kit.store_save(save_path, g.save)
+			g.dirty = false
+		}
+
+		canvas.prims.clear()
+		canvas.view = watersort_kit.view_rect(v)
+		watersort_sim.paint(g, mut canvas)
+		let vertices = watersort_kit.encode(canvas.prims, v, mut bytes)
+		let surface = gpu_api.Gpu.acquire_swapchain_texture()?
+		defer gpu_api.Gpu.present_swapchain_texture(move surface)
+		watersort_kit.draw(pipeline, mut vbuf, bind, backdrop, copy, surface.target(), bytes, vertices)?
+		drawn += 1
+	}
+	drawn
+}
+
+priv fn play(o: Options, fonts: watersort_kit.Fonts, mut mixer: watersort_kit.Mixer) -> u8
+	needs { gpu_native.NativeShim, platform_native.WindowShim, platform_native.GamepadShim, audio_api.Audio, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+	fails { gpu_api.Error }
+{
+	let win = platform_native.open_window(platform_native.WindowConfig {
+		title: "Water Sort",
+		width: if o.portrait { 540 } else { 1280 },
+		height: if o.portrait { 960 } else { 800 },
+	})
+	if win.raw == 0 {
+		std.sys.Stdio.eprintln("watersort: no display; use --shot to render offscreen")
+		return 1u8
+	}
+	defer platform_native.close_window(win)
+	if o.fullscreen { platform_native.set_fullscreen(win, true) }
+
+	let dev = gpu_native.device_init(false)?
+	defer gpu_native.device_shutdown(dev)
+	if !attach(dev, win.handle) {
+		std.sys.Stdio.eprintln("watersort: cannot create a window surface")
+		return 1u8
+	}
+	let pads = platform_native.gamepad_init()
+	defer platform_native.gamepad_shutdown(pads)
+
+	let save_path = if !o.save.is_empty() {
+		o.save.clone()
+	} else {
+		let dir = data_dir()
+		if dir.is_empty() { "" } else { "$dir/save.txt" }
+	}
+	let g = watersort_sim.new_game()
+	g.save = watersort_kit.load_save(save_path)
+
+	let first = platform_native.poll_input(win, 0)
+	let width = first.width
+	let height = first.height
+	let canvas = watersort_sim.Canvas.new(
+		watersort_sim.Metrics { advances: fonts.metrics.advances.clone() }, watersort_kit.view_rect(watersort_kit.viewport(width, height)),
+	)
+	let drawn: u64 = 0
+	let started = std.sys.Clock.now()
+
+	provide { gpu_native.Gpu.Native(dev) } {
+		let format = gpu_api.Gpu.capabilities().swapchain_format
+		gpu_api.Gpu.configure_swapchain(gpu_api.SwapchainDesc { width, height, format, vsync: true })?
+		let shader = gpu_api.Gpu.compile_shader(.Wgsl, watersort_kit.SHADER)?
+		defer gpu_api.Gpu.destroy_shader(move shader)
+		let pipeline = watersort_kit.create_pipeline(shader, format)?
+		defer gpu_api.Gpu.destroy_render_pipeline(move pipeline)
+		let vbuf = gpu_api.Gpu.create_buffer(gpu_api.BufferDesc {
+			size: watersort_kit.VBUF_SIZE, usage: gpu_api.BUF_VERTEX | gpu_api.BUF_COPY_DST,
+		})?
+		defer gpu_api.Gpu.destroy_buffer(move vbuf)
+		let atlas = watersort_kit.create_atlas(fonts.rgba)?
+		defer gpu_api.Gpu.destroy_texture(move atlas)
+		let bind = watersort_kit.bind_texture(atlas)
+		defer gpu_api.Gpu.destroy_bind_group(move bind)
+		let backdrop = watersort_kit.create_backdrop(format)?
+		defer gpu_api.Gpu.destroy_texture(move backdrop)
+		let copy = watersort_kit.bind_texture(backdrop)
+		defer gpu_api.Gpu.destroy_bind_group(move copy)
+		drawn = frames(o, save_path, mut mixer, win, pads, mut g, mut canvas, pipeline, mut vbuf, bind, backdrop.target(), copy, format, width, height)?
+	}
+	if g.dirty { watersort_kit.store_save(save_path, g.save) }
+
+	let errors = gpu_native.device_error_count(dev)
+	if o.frames > 0 {
+		let millis = (std.sys.Clock.now() - started) / 1_000_000
+		std.sys.Stdio.eprintln("watersort: drew $drawn frames in $millis ms, wgpu_errors=$errors")
+	}
+	if errors == 0u32 { 0u8 } else { 1u8 }
+}
+
+priv fn run(o: Options) -> u8
+	needs {
+		gpu_native.NativeShim, platform_native.WindowShim, platform_native.GamepadShim, platform_native.FontShim,
+		audio_native.AudioShim, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio
+	}
+	fails { gpu_api.Error, std.sys.IoError }
+{
+	let dir = asset_dir(o.assets)
+	let .Some(fonts) = load_fonts(dir) else {
+		std.sys.Stdio.eprintln("watersort: cannot load the fonts in $dir/fonts (is FreeType installed?)")
+		return 1u8
+	}
+	if !o.bake.is_empty() {
+		std.sys.Fs.write(o.bake, watersort_kit.pack_fonts(fonts))?
+		return 0u8
+	}
+	if !o.shot.is_empty() { return screenshot(o, fonts)? }
+
+	let audio = audio_native.device_init(!o.mute)
+	defer audio_native.device_shutdown(audio)
+	if o.frames > 0 { std.sys.Stdio.eprintln("watersort: audio backend ${audio_native.backend_name(audio)}") }
+	provide { audio_native.Audio.Native(audio) } {
+		let mixer = watersort_kit.load_mixer(dir)
+		play(o, fonts, mut mixer)?
+	}
+}
+
+pub fn watersort.main() -> u8 {
+	provide { std.sys.Host } {
+		let .Some(options) = parse_options(std.os.args()) else {
+			std.sys.Stdio.eprintln(usage())
+			return 2u8
+		}
+		provide {
+			gpu_native.NativeShim, platform_native.WindowShim, platform_native.GamepadShim,
+			platform_native.FontShim, audio_native.AudioShim
+		} {
+			try { run(options)? } catch {
+				_ => {
+					std.sys.Stdio.eprintln("watersort: GPU error or cannot write the file")
+					1u8
+				},
+			}
+		}
+	}
+}

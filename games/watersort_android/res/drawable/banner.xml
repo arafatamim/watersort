@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The 16:9 tile on a TV home screen: the icon's tubes on the sea color. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="320dp" android:height="180dp">
+        <shape><solid android:color="@color/sea" /></shape>
+    </item>
+    <item android:drawable="@drawable/tubes" android:width="180dp" android:height="180dp" android:gravity="center" />
+</layer-list>

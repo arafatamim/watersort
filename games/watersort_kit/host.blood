@@ -1,0 +1,112 @@
+namespace watersort_kit;
+
+// The save file and the sound mixer, shared by every host.
+
+pub fn watersort_kit.load_save(path: str) -> watersort_sim.Save needs { std.sys.Fs } {
+	try { watersort_sim.Save.decode(std.sys.Fs.read_text(path)?) } catch {
+		// No save yet, or one that cannot be read: start fresh.
+		std.sys.IoError { .. } => watersort_sim.Save {},
+		std.Malformed { .. } => watersort_sim.Save {},
+	}
+}
+
+pub fn watersort_kit.store_save(path: str, save: watersort_sim.Save) needs { std.sys.Fs, std.sys.Stdio } {
+	if path.is_empty() { return }
+	let text = save.encode()
+	let bytes: Vec<u8> = []
+	for ch in text.chars() { bytes.push(ch.to_u8()) }
+	try {
+		// A bare file name has no folder to make.
+		let folder = std.path.parent(path)?
+		if !folder.is_empty() { std.sys.Fs.make_dir_all(folder)? }
+		std.sys.Fs.write(path, bytes)?
+	} catch {
+		std.sys.IoError { .. } => { std.sys.Stdio.eprintln("watersort: cannot save progress to $path") }
+		std.NotFound { .. } => { std.sys.Stdio.eprintln("watersort: $path has no parent folder") }
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Audio
+// ---------------------------------------------------------------------------
+
+/// Uploaded clip ids, and the voices a `Silence` cue has to stop.
+pub struct watersort_kit.Mixer {
+	effects: Vec<u32>
+	music: Vec<u32>
+	voices: Vec<u32>
+}
+
+pub fn watersort_kit.new_mixer() -> watersort_kit.Mixer {
+	watersort_kit.Mixer { effects: [], music: [], voices: [] }
+}
+
+/// Adds the next of `watersort_sim.CLIPS` from the bytes of its file. Returns
+/// false, and keeps its place silent, when they are not a PCM WAV.
+pub fn watersort_kit.add_effect(mut mixer: watersort_kit.Mixer, wav: [u8]) -> bool needs { audio_api.Audio } {
+	let id = match assets.decode_wav_pcm(wav) {
+		.Some(clip) => audio_api.Audio.upload_clip(clip.samples.view_of(), clip.sample_rate, clip.channels),
+		.None => 0u32,
+	}
+	mixer.effects.push(id)
+	id != 0
+}
+
+/// Renders and uploads the music loop.
+pub fn watersort_kit.add_music(mut mixer: watersort_kit.Mixer) needs { audio_api.Audio } {
+	for step in 0..watersort_sim.MUSIC_STEPS {
+		let pcm = watersort_sim.music_clip(step)
+		let id: u32 = if pcm.is_empty() {
+			0
+		} else {
+			audio_api.Audio.upload_clip(pcm.view_of(), watersort_sim.MUSIC_RATE, 2u16)
+		}
+		mixer.music.push(id)
+	}
+	// The default music bus is turned down; the loop is already mixed quietly.
+	audio_api.Audio.set_bus_gain(1u32, 1.0)
+}
+
+pub fn watersort_kit.load_mixer(dir: str) -> watersort_kit.Mixer needs { audio_api.Audio, std.sys.Fs, std.sys.Stdio } {
+	let mixer = watersort_kit.new_mixer()
+	for i in 0..watersort_sim.CLIPS.len() {
+		let path = std.path.join(dir, "${watersort_sim.CLIPS[i]}.wav")
+		let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+			std.sys.IoError { .. } => [],
+		}
+		if !watersort_kit.add_effect(mut mixer, bytes.view_of()) {
+			std.sys.Stdio.eprintln("watersort: cannot load $path")
+		}
+	}
+	watersort_kit.add_music(mut mixer)
+	mixer
+}
+
+priv fn start_voice(mut mixer: watersort_kit.Mixer, clip_id: u32, pan: f32, bus: u32) needs { audio_api.Audio } {
+	if clip_id == 0 { return }
+	let voice = audio_api.Audio.play_clip(audio_api.PlayClipDesc { clip_id, pan, bus })
+	// Older ids have finished long ago.
+	if mixer.voices.len() >= 64 { mixer.voices.clear() }
+	mixer.voices.push(voice)
+}
+
+pub fn watersort_kit.play_cues(mut mixer: watersort_kit.Mixer, mut g: watersort_sim.Game) needs { audio_api.Audio } {
+	for i in 0..g.cues.len() {
+		match g.cues[i] {
+			.Effect { clip, pan } => {
+				if clip < mixer.effects.len() { start_voice(mut mixer, mixer.effects[clip], pan, 0u32) }
+			},
+			.Music { step } => {
+				if step < mixer.music.len() { start_voice(mut mixer, mixer.music[step], 0.0, 1u32) }
+			},
+			.Silence => {
+				for v in 0..mixer.voices.len() {
+					audio_api.Audio.stop(audio_api.VoiceId { id: mixer.voices[v] })
+				}
+				mixer.voices.clear()
+			},
+		}
+	}
+	g.cues.clear()
+}
+

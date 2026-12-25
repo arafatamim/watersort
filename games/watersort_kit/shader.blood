@@ -1,0 +1,294 @@
+namespace watersort_kit;
+
+// One shader for every `watersort_sim.Prim`. Each kind is a signed distance
+// shape or a texture sample, anti-aliased from screen-space derivatives.
+
+pub const watersort_kit.SHADER: str = r#"
+@group(0) @binding(0) var atlas: texture_2d<f32>;
+@group(0) @binding(1) var atlas_sampler: sampler;
+
+struct VsIn {
+	@location(0) clip: vec2<f32>,
+	@location(1) world: vec2<f32>,
+	@location(2) local: vec2<f32>,
+	@location(3) shape: vec4<f32>,
+	@location(4) params: vec4<f32>,
+	@location(5) color: vec4<f32>,
+	@location(6) color2: vec4<f32>,
+	@location(7) kind: f32,
+	@location(8) dim: f32,
+}
+
+struct VsOut {
+	@builtin(position) position: vec4<f32>,
+	@location(0) world: vec2<f32>,
+	@location(1) local: vec2<f32>,
+	@location(2) shape: vec4<f32>,
+	@location(3) params: vec4<f32>,
+	@location(4) color: vec4<f32>,
+	@location(5) color2: vec4<f32>,
+	@location(6) @interpolate(flat) kind: f32,
+	@location(7) @interpolate(flat) dim: f32,
+}
+
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+	var out: VsOut;
+	out.position = vec4<f32>(in.clip, 0.0, 1.0);
+	out.world = in.world;
+	out.local = in.local;
+	out.shape = in.shape;
+	out.params = in.params;
+	out.color = in.color;
+	out.color2 = in.color2;
+	out.kind = in.kind;
+	out.dim = in.dim;
+	return out;
+}
+
+const TAU: f32 = 6.28318530718;
+const WHITE: vec3<f32> = vec3<f32>(1.0, 1.0, 1.0);
+// What `dim` darkens towards.
+const SHADE: vec3<f32> = vec3<f32>(0.012, 0.039, 0.082);
+
+fn coverage(d: f32, px: f32) -> f32 {
+	return clamp(0.5 - d / px, 0.0, 1.0);
+}
+
+fn box_sd(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {
+	let q = abs(p) - half + vec2<f32>(r, r);
+	return length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// A test tube: small corners at the top, a half circle at the bottom.
+fn tube_sd(p: vec2<f32>, half: vec2<f32>, top: f32) -> f32 {
+	var r = top;
+	if (p.y > 0.0) {
+		r = half.x;
+	}
+	return box_sd(p, half, r);
+}
+
+fn star_sd(point: vec2<f32>, r: f32, inner: f32) -> f32 {
+	let k1 = vec2<f32>(0.809016994, -0.587785252);
+	let k2 = vec2<f32>(-k1.x, k1.y);
+	var p = vec2<f32>(abs(point.x), -point.y);
+	p -= 2.0 * max(dot(k1, p), 0.0) * k1;
+	p -= 2.0 * max(dot(k2, p), 0.0) * k2;
+	p.x = abs(p.x);
+	p.y -= r;
+	let ba = inner * vec2<f32>(-k1.y, k1.x) - vec2<f32>(0.0, 1.0);
+	let h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
+	return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
+}
+
+fn triangle_sd(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 {
+	let e0 = b - a;
+	let e1 = c - b;
+	let e2 = a - c;
+	let v0 = p - a;
+	let v1 = p - b;
+	let v2 = p - c;
+	let q0 = v0 - e0 * clamp(dot(v0, e0) / dot(e0, e0), 0.0, 1.0);
+	let q1 = v1 - e1 * clamp(dot(v1, e1) / dot(e1, e1), 0.0, 1.0);
+	let q2 = v2 - e2 * clamp(dot(v2, e2) / dot(e2, e2), 0.0, 1.0);
+	let s = sign(e0.x * e2.y - e0.y * e2.x);
+	let d = min(min(
+		vec2<f32>(dot(q0, q0), s * (v0.x * e0.y - v0.y * e0.x)),
+		vec2<f32>(dot(q1, q1), s * (v1.x * e1.y - v1.y * e1.x))),
+		vec2<f32>(dot(q2, q2), s * (v2.x * e2.y - v2.y * e2.x)));
+	return -sqrt(d.x) * sign(d.y);
+}
+
+fn hash(p: vec2<f32>) -> f32 {
+	return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+fn backdrop(world: vec2<f32>, top: vec3<f32>, bottom: vec3<f32>, time: f32, size: vec2<f32>) -> vec3<f32> {
+	let t = clamp(world.y / size.y, 0.0, 1.0);
+	var col = mix(top, bottom, smoothstep(0.0, 1.0, t));
+
+	// Light filtering through the surface.
+	var q = world * 0.0125;
+	q += vec2<f32>(sin(q.y * 0.71 + time * 0.33), cos(q.x * 0.57 - time * 0.27)) * 1.35;
+	let web = abs(sin(q.x + time * 0.19) + sin(q.y * 1.13 - time * 0.16));
+	let lines = pow(1.0 - clamp(web * 0.75, 0.0, 1.0), 4.0);
+	col += vec3<f32>(0.30, 0.75, 0.78) * lines * 0.075 * (1.0 - smoothstep(0.0, 0.7, t));
+
+	let slant = world.x + world.y * 0.34;
+	let ray = max(sin(slant * 0.0115 + time * 0.11) * sin(slant * 0.0269 - time * 0.07), 0.0);
+	col += vec3<f32>(0.22, 0.55, 0.66) * ray * ray * 0.13 * (1.0 - t);
+
+	let reach = vec2<f32>(max(size.x, size.y) * 0.703, size.y * 0.8);
+	let edge = length((world - size * vec2<f32>(0.5, 0.4625)) / reach);
+	col *= 1.0 - 0.40 * smoothstep(0.45, 1.3, edge);
+	return col;
+}
+
+fn liquid(in: VsOut, px: f32) -> vec4<f32> {
+	let hw = in.shape.x;
+	let hh = in.shape.y;
+	let wall = in.shape.z;
+	let unit = in.shape.w;
+	let inner = hw - wall;
+	// The interior runs from the open top down to the glass floor.
+	let p = in.local + vec2<f32>(0.0, wall * 0.5);
+	let d = tube_sd(p, vec2<f32>(inner, hh - wall * 0.5), 2.0 * unit);
+
+	let level = in.params.x;
+	let amp = in.params.y;
+	let phase = in.params.z;
+	let time = in.params.w;
+	let x = in.world.x / unit;
+	let wave = level + sin(x * 0.085 + phase) * amp + sin(x * 0.19 - phase * 1.4) * amp * 0.35;
+	let alpha = coverage(d, px) * clamp((in.world.y - wave) / px + 0.5, 0.0, 1.0);
+
+	let u = in.local.x / inner;
+	let depth = (in.world.y - wave) / unit;
+	var col = in.color.rgb * (1.09 - 0.10 * u * u - 0.26 * u * u * u * u);
+	col *= 1.0 - 0.14 * smoothstep(0.0, 110.0, depth);
+	col += WHITE * 0.15 * (1.0 - smoothstep(0.0, 0.17, abs(u + 0.56)));
+	col = mix(col, WHITE, 0.45 * (1.0 - smoothstep(1.0, 6.5, depth)));
+
+	// Small bubbles rising through the liquid.
+	let cell = vec2<f32>(25.0, 38.0) * unit;
+	let q = in.world + vec2<f32>(0.0, time * 24.0 * unit);
+	let id = floor(q / cell);
+	let h = hash(id);
+	if (h > 0.76) {
+		let center = (id + vec2<f32>(0.25 + 0.5 * fract(h * 7.31), 0.5)) * cell;
+		let r = (1.4 + 2.8 * fract(h * 13.7)) * unit;
+		let ring = coverage(abs(length(q - center) - r) - 0.6 * unit, px);
+		col = mix(col, WHITE, ring * 0.42);
+	}
+	return vec4<f32>(col, alpha * in.color.a);
+}
+
+fn glass_front(in: VsOut, px: f32) -> vec4<f32> {
+	let hw = in.shape.x;
+	let hh = in.shape.y;
+	let p = in.local;
+	let d = tube_sd(p, vec2<f32>(hw, hh), hw * 0.16);
+	let thick = hw * 0.036;
+
+	var edge = coverage(abs(d + thick) - thick, px) * in.color.a;
+	// The mouth is open; the lip is drawn on top of it.
+	if (p.y < -hh + thick * 3.0 && abs(p.x) < hw - thick * 3.0) {
+		edge = 0.0;
+	}
+	let inside = coverage(d, px);
+	let rim = smoothstep(-hw * 0.34, 0.0, d) * 0.13 * inside;
+
+	let left = box_sd(p - vec2<f32>(-hw * 0.60, hh * 0.02), vec2<f32>(hw * 0.078, hh * 0.76), hw * 0.078);
+	let shine = coverage(left, px) * (0.34 - 0.16 * clamp(p.y / hh, -1.0, 1.0));
+	let right = box_sd(p - vec2<f32>(hw * 0.67, hh * 0.16), vec2<f32>(hw * 0.034, hh * 0.52), hw * 0.034);
+	let glint = coverage(right, px) * 0.19;
+
+	let alpha = 1.0 - (1.0 - edge) * (1.0 - rim) * (1.0 - shine) * (1.0 - glint);
+	let col = mix(in.color.rgb, WHITE, clamp((shine + glint) * 2.5, 0.0, 1.0));
+	return vec4<f32>(col, alpha);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+	let col = shade(in);
+	return vec4<f32>(mix(col.rgb, SHADE, in.dim), col.a);
+}
+
+fn shade(in: VsOut) -> vec4<f32> {
+	// Derivatives and samples must run for every fragment.
+	// Only text and the backdrop copy read a texture. Other shapes keep design
+	// units in `local`, which would wrap all over the texture and miss the cache
+	// on every pixel.
+	let sampled = (in.kind > 2.5 && in.kind < 4.5) || in.kind > 11.5;
+	let texel = textureSample(atlas, atlas_sampler, select(vec2<f32>(0.0, 0.0), in.local, sampled));
+	let texel_width = fwidth(texel.a);
+	let px = max(max(fwidth(in.world.x), fwidth(in.world.y)), 0.0001);
+	let kind = u32(in.kind + 0.5);
+	let p = in.local;
+
+	switch kind {
+		// Rounded box with a vertical gradient; shape.w blurs the edge.
+		case 0u: {
+			let d = box_sd(p, in.shape.xy, in.shape.z);
+			let col = mix(in.color, in.color2, clamp(p.y / (2.0 * in.shape.y) + 0.5, 0.0, 1.0));
+			var a = coverage(d, px);
+			if (in.shape.w > 0.0) {
+				a = 1.0 - smoothstep(-in.shape.w, in.shape.w, d);
+			}
+			return vec4<f32>(col.rgb, col.a * a);
+		}
+		// Outline.
+		case 1u: {
+			let d = box_sd(p, in.shape.xy, in.shape.z);
+			let ring = abs(d + in.shape.w * 0.5) - in.shape.w * 0.5;
+			return vec4<f32>(in.color.rgb, in.color.a * coverage(ring, px));
+		}
+		// Glow.
+		case 2u: {
+			let v = clamp(1.0 - length(p) / in.shape.x, 0.0, 1.0);
+			return vec4<f32>(in.color.rgb, in.color.a * v * v);
+		}
+		// Text.
+		case 3u, 4u: {
+			let w = max(texel_width * 0.7, 0.012) + in.params.x;
+			let a = smoothstep(in.params.y - w, in.params.y + w, texel.a);
+			var col = in.color.rgb;
+			if (kind == 4u) {
+				let wave = in.params.z + sin(in.world.x * 0.055 + in.params.w) * 5.0;
+				let under = clamp((in.world.y - wave) / px + 0.5, 0.0, 1.0);
+				col = mix(col, in.color2.rgb, under);
+				let crest = under * (1.0 - smoothstep(1.0, 5.0, in.world.y - wave));
+				col = mix(col, WHITE, crest * 0.55);
+			}
+			return vec4<f32>(col, in.color.a * a);
+		}
+		case 5u: {
+			return liquid(in, px);
+		}
+		// Back glass.
+		case 6u: {
+			let d = tube_sd(p, in.shape.xy, in.shape.x * 0.16);
+			let shade = 0.7 + 0.6 * clamp(p.y / in.shape.y * 0.5 + 0.5, 0.0, 1.0);
+			return vec4<f32>(in.color.rgb, in.color.a * shade * coverage(d, px));
+		}
+		case 7u: {
+			return glass_front(in, px);
+		}
+		// Star with softened points.
+		case 8u: {
+			let r = in.shape.x;
+			let d = star_sd(p, r * 0.92, 0.50) - r * 0.07;
+			return vec4<f32>(in.color.rgb, in.color.a * coverage(d, px));
+		}
+		// Arc: radius, width, start, sweep.
+		case 9u: {
+			let r = in.shape.x;
+			let start = in.shape.z;
+			var a = atan2(p.y, p.x) - start;
+			a -= TAU * floor(a / TAU);
+			var d = abs(length(p) - r);
+			if (a > in.shape.w) {
+				let e0 = vec2<f32>(cos(start), sin(start)) * r;
+				let e1 = vec2<f32>(cos(start + in.shape.w), sin(start + in.shape.w)) * r;
+				d = min(length(p - e0), length(p - e1));
+			}
+			return vec4<f32>(in.color.rgb, in.color.a * coverage(d - in.shape.y * 0.5, px));
+		}
+		case 10u: {
+			let d = triangle_sd(p, in.shape.xy, in.shape.zw, in.params.xy) - 1.0;
+			return vec4<f32>(in.color.rgb, in.color.a * coverage(d, px));
+		}
+		// The backdrop, painted into a small texture.
+		case 11u: {
+			let col = backdrop(in.world, in.color.rgb, in.color2.rgb, in.params.x, in.params.yz);
+			let grain = (hash(in.position.xy) - 0.5) / 255.0;
+			return vec4<f32>(col + vec3<f32>(grain), 1.0);
+		}
+		// That texture stretched over the window.
+		default: {
+			return vec4<f32>(texel.rgb, 1.0);
+		}
+	}
+}
+"#

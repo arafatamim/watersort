@@ -1,0 +1,20 @@
+Package {
+	name: "watersort_android"
+	caps: []
+	deps: [
+		Dep { name: "audio_native", allow_ffi: true }
+		Dep { name: "gpu_native", allow_ffi: true }
+		Dep { name: "watersort_mobile", allow_ffi: true }
+	]
+	ffi: Ffi {
+		symbols: ["wsa_*", "bgn_*", "ban_*", "JNI_OnLoad"]
+		// There is no Android section, and only this package is built for
+		// Android; the C is empty elsewhere.
+		common: Link {
+			c_sources: ["csrc/activity.c", "csrc/gpu.c", "csrc/audio.c"]
+			c_flags: ["-I.wgpu/include", "-std=c11", "-Wall", "-Wextra"]
+			libs: ["wgpu_native", "android", "aaudio", "log", "m"]
+			ld_flags: ["-L.wgpu/lib"]
+		}
+	}
+}

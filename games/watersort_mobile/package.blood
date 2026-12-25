@@ -1,0 +1,16 @@
+Package {
+	name: "watersort_mobile"
+	caps: []
+	deps: [
+		Dep { name: "input" }
+		Dep { name: "audio_api" }
+		Dep { name: "audio_native", allow_ffi: true }
+		Dep { name: "gpu_api" }
+		Dep { name: "gpu_native", allow_ffi: true }
+		Dep { name: "watersort_kit" }
+		Dep { name: "watersort_sim" }
+	]
+	ffi: Ffi {
+		symbols: ["wsa_*", "bgn_*", "ban_*"]
+	}
+}

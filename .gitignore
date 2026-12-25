@@ -1,0 +1,11 @@
+# Blood, downloaded tools and build output
+.blood/
+.wgpu
+.wgpu-armv7
+.wabt
+.build
+build/
+.alsa
+.uapi
+.naga
+__pycache__/
