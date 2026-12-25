@@ -103,7 +103,9 @@ pub struct watersort_sim.Game {
 	pub mode: watersort_sim.Mode
 	pub difficulty: watersort_sim.Difficulty
 	pub levels_tab: watersort_sim.Difficulty
-	pub hard_cleared: bool
+	/// Which page of `levels_tab` the level grid shows.
+	pub levels_page: u64
+	pub medium_cleared: bool
 	pub level: u64
 	pub board: watersort_sim.Board
 	/// The tube under the keyboard or gamepad cursor.
@@ -163,7 +165,8 @@ pub fn watersort_sim.new_game() -> watersort_sim.Game {
 		mode: .Menu,
 		difficulty: .Easy,
 		levels_tab: .Easy,
-		hard_cleared: false,
+		levels_page: 0,
+		medium_cleared: false,
 		level: 0,
 		pour_before: board.clone(),
 		board: move board,
@@ -246,8 +249,8 @@ priv fn easy_cells(level: u64) -> [u8; 28] {
 
 /// Pours in the shortest solution of the current level.
 pub fn watersort_sim.Game.par(g: watersort_sim.Game) -> u64 {
-	if g.difficulty == .Hard {
-		HARD_SOLUTION_LENGTHS[g.level].to_u64()
+	if g.difficulty == .Medium {
+		MEDIUM_SOLUTION_LENGTHS[g.level].to_u64()
 	} else {
 		SOLUTION_LENGTHS[g.level].to_u64()
 	}
@@ -267,8 +270,8 @@ pub fn watersort_sim.Game.glow(g: watersort_sim.Game, widget: watersort_sim.Widg
 }
 
 priv fn reset_level(mut g: watersort_sim.Game) {
-	g.board = if g.difficulty == .Hard {
-		watersort_sim.Board.from_cells(hard_level_cells(g.level), watersort_sim.HARD_TUBES)
+	g.board = if g.difficulty == .Medium {
+		watersort_sim.Board.from_cells(medium_level_cells(g.level), watersort_sim.MEDIUM_TUBES)
 	} else {
 		watersort_sim.Board.from_cells(easy_cells(g.level), watersort_sim.EASY_TUBES)
 	}
@@ -295,7 +298,11 @@ priv fn set_mode(mut g: watersort_sim.Game, mode: watersort_sim.Mode) {
 	g.glows.clear()
 	match mode {
 		.Menu => { g.focus = .Card { difficulty: g.difficulty } }
-		.Levels => { g.focus = .Cell { index: g.save.next_level(g.levels_tab) } }
+		.Levels => {
+			let next = g.save.next_level(g.levels_tab)
+			g.levels_page = next / watersort_sim.PAGE_SIZE
+			g.focus = .Cell { index: next }
+		}
 		.Settings => { g.focus = .Music }
 		.Paused => { g.focus = .Resume }
 		.Won => { g.focus = .Next }
@@ -401,9 +408,9 @@ priv fn start_level(mut g: watersort_sim.Game, difficulty: watersort_sim.Difficu
 	effect(mut g, .Resume, if difficulty == .Easy { -0.22 } else { 0.22 })
 }
 
-/// Easy loops from level 50 to 1. Hard returns to the menu after its last level.
+/// Easy loops from level 100 to 1. Medium returns to the menu after its last level.
 priv fn next_level(mut g: watersort_sim.Game) {
-	if g.difficulty == .Hard && g.level + 1 >= HARD_LEVEL_COUNT {
+	if g.difficulty == .Medium && g.level + 1 >= MEDIUM_LEVEL_COUNT {
 		enter_menu(mut g)
 		return
 	}
@@ -456,6 +463,12 @@ priv fn activate(mut g: watersort_sim.Game, widget: watersort_sim.Widget) {
 			let level = g.save.next_level(difficulty)
 			start_level(mut g, difficulty, level)
 		}
+		.Page { forward } => {
+			let pages = watersort_sim.page_count(g.levels_tab)
+			let step = if forward { 1u64 } else { pages - 1 }
+			g.levels_page = (g.levels_page + step) % pages
+			effect(mut g, .Select { color: 2 })
+		}
 		.LevelSelect => {
 			let difficulty = g.difficulty
 			enter_levels(mut g, difficulty)
@@ -469,6 +482,7 @@ priv fn activate(mut g: watersort_sim.Game, widget: watersort_sim.Widget) {
 		}
 		.Tab { difficulty } => {
 			g.levels_tab = difficulty
+			g.levels_page = g.save.next_level(difficulty) / watersort_sim.PAGE_SIZE
 			effect(mut g, .Select { color: 2 })
 		}
 		.Cell { index } => {
@@ -584,7 +598,7 @@ priv fn menu_input(mut g: watersort_sim.Game, pressed: u64, dir: u64, released: 
 				return
 			}
 			if either(pressed, watersort_sim.PAD_LB, watersort_sim.PAD_RB) {
-				g.levels_tab = if g.levels_tab == .Easy { .Hard } else { .Easy }
+				g.levels_tab = if g.levels_tab == .Easy { .Medium } else { .Easy }
 				g.focus = .Cell { index: g.save.next_level(g.levels_tab) }
 				effect(mut g, .Select { color: 2 })
 				return
@@ -745,7 +759,7 @@ priv fn enter_won(mut g: watersort_sim.Game) {
 	let stars = watersort_sim.stars_for(g.undo.len(), g.par())
 	g.save.record(g.difficulty, g.level, stars)
 	g.dirty = true
-	if g.difficulty == .Hard && g.level + 1 == HARD_LEVEL_COUNT { g.hard_cleared = true }
+	if g.difficulty == .Medium && g.level + 1 == MEDIUM_LEVEL_COUNT { g.medium_cleared = true }
 	if g.save.motion {
 		// Two cannons from the bottom corners, aimed higher on a narrow screen.
 		let size = watersort_sim.design_size(g.tall)

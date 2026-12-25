@@ -14,12 +14,14 @@ pub const watersort_sim.TUBE_HH: f32 = 170.0
 pub const watersort_sim.TUBE_WALL: f32 = 6.0
 pub const watersort_sim.TUBE_Y: f32 = 420.0
 priv const EASY_GAP: f32 = 176.0
-priv const HARD_GAP: f32 = 146.0
+priv const MEDIUM_GAP: f32 = 146.0
 // Tall screens split the tubes over two rows.
 priv const TALL_EASY_GAP: f32 = 190.0
-priv const TALL_HARD_GAP: f32 = 160.0
+priv const TALL_MEDIUM_GAP: f32 = 160.0
 priv const TALL_ROW: f32 = 490.0
 priv const TALL_ROW_STEP: f32 = 420.0
+/// Levels on one page of the level grid.
+pub const watersort_sim.PAGE_SIZE: u64 = 50
 /// How much the pause, settings and win panels grow on tall screens.
 priv const TALL_PANEL: f32 = 1.3
 
@@ -35,7 +37,7 @@ pub fn watersort_sim.design_size(tall: bool) -> spatial.Vec2 {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum watersort_sim.Difficulty { Easy, Hard }
+pub enum watersort_sim.Difficulty { Easy, Medium }
 
 @derive(Copy, std.Eq, std.Show)
 pub enum watersort_sim.Mode { Menu, Levels, Settings, Playing, Paused, Won }
@@ -49,6 +51,8 @@ pub enum watersort_sim.Widget {
 	Back
 	Tab { difficulty: watersort_sim.Difficulty }
 	Cell { index: u64 }
+	/// Turns the level grid one page back or forward, wrapping.
+	Page { forward: bool }
 	Tube { slot: u64 }
 	Pause
 	Undo
@@ -90,11 +94,11 @@ pub struct watersort_sim.Button {
 }
 
 pub fn watersort_sim.level_count(difficulty: watersort_sim.Difficulty) -> u64 {
-	if difficulty == .Hard { HARD_LEVEL_COUNT } else { LEVEL_COUNT }
+	if difficulty == .Medium { MEDIUM_LEVEL_COUNT } else { LEVEL_COUNT }
 }
 
 pub fn watersort_sim.tube_count(difficulty: watersort_sim.Difficulty) -> u64 {
-	if difficulty == .Hard { watersort_sim.HARD_TUBES } else { watersort_sim.EASY_TUBES }
+	if difficulty == .Medium { watersort_sim.MEDIUM_TUBES } else { watersort_sim.EASY_TUBES }
 }
 
 /// Tubes in the upper row of a tall screen.
@@ -105,9 +109,9 @@ fn watersort_sim.top_row(n: u64) -> u64 {
 /// Where a tube stands.
 pub fn watersort_sim.tube_center(g: watersort_sim.Game, slot: u64) -> spatial.Vec2 {
 	let n = watersort_sim.tube_count(g.difficulty)
-	let hard = g.difficulty == .Hard
+	let medium = g.difficulty == .Medium
 	if !g.tall {
-		let gap = if hard { HARD_GAP } else { EASY_GAP }
+		let gap = if medium { MEDIUM_GAP } else { EASY_GAP }
 		let first = watersort_sim.WIDTH * 0.5 - (n - 1).to_f32() * gap * 0.5
 		return spatial.Vec2.new(first + slot.to_f32() * gap, watersort_sim.TUBE_Y)
 	}
@@ -115,18 +119,18 @@ pub fn watersort_sim.tube_center(g: watersort_sim.Game, slot: u64) -> spatial.Ve
 	let lower = slot >= top
 	let count = if lower { n - top } else { top }
 	let index = if lower { slot - top } else { slot }
-	let gap = if hard { TALL_HARD_GAP } else { TALL_EASY_GAP }
+	let gap = if medium { TALL_MEDIUM_GAP } else { TALL_EASY_GAP }
 	let first = watersort_sim.TALL_WIDTH * 0.5 - (count - 1).to_f32() * gap * 0.5
 	spatial.Vec2.new(first + index.to_f32() * gap, if lower { TALL_ROW + TALL_ROW_STEP } else { TALL_ROW })
 }
 
 fn watersort_sim.tube_rect(g: watersort_sim.Game, slot: u64) -> watersort_sim.Rect {
 	let c = watersort_sim.tube_center(g, slot)
-	let hard = g.difficulty == .Hard
+	let medium = g.difficulty == .Medium
 	let half: f32 = if g.tall {
-		if hard { 72.0 } else { 80.0 }
-	} else if hard {
-		HARD_GAP * 0.5 - 3.0
+		if medium { 72.0 } else { 80.0 }
+	} else if medium {
+		MEDIUM_GAP * 0.5 - 3.0
 	} else {
 		EASY_GAP * 0.5 - 12.0
 	}
@@ -137,25 +141,28 @@ fn watersort_sim.tube_rect(g: watersort_sim.Game, slot: u64) -> watersort_sim.Re
 }
 
 /// Columns in the level grid.
-fn watersort_sim.columns(difficulty: watersort_sim.Difficulty, tall: bool) -> u64 {
-	if difficulty == .Hard {
-		if tall { 2 } else { 5 }
-	} else {
-		if tall { 5 } else { 10 }
-	}
+fn watersort_sim.columns(tall: bool) -> u64 {
+	if tall { 5 } else { 10 }
 }
 
-fn watersort_sim.cell_rect(difficulty: watersort_sim.Difficulty, index: u64, tall: bool) -> watersort_sim.Rect {
-	let columns = watersort_sim.columns(difficulty, tall)
-	let col = (index % columns).to_f32()
-	let row = (index / columns).to_f32()
-	if difficulty == .Hard {
-		if tall { return watersort_sim.rect(195.0 + col * 180.0, 262.0 + row * 180.0, 150.0, 150.0) }
-		watersort_sim.rect(205.0 + col * 180.0, 262.0 + row * 180.0, 150.0, 150.0)
-	} else {
-		if tall { return watersort_sim.rect(69.0 + col * 124.0, 232.0 + row * 102.0, 86.0, 86.0) }
-		watersort_sim.rect(139.0 + col * 102.0, 232.0 + row * 102.0, 84.0, 84.0)
-	}
+pub fn watersort_sim.page_count(difficulty: watersort_sim.Difficulty) -> u64 {
+	(watersort_sim.level_count(difficulty) + watersort_sim.PAGE_SIZE - 1) / watersort_sim.PAGE_SIZE
+}
+
+/// Where a level's cell sits on its page.
+fn watersort_sim.cell_rect(index: u64, tall: bool) -> watersort_sim.Rect {
+	let columns = watersort_sim.columns(tall)
+	let slot = index % watersort_sim.PAGE_SIZE
+	let col = (slot % columns).to_f32()
+	let row = (slot / columns).to_f32()
+	if tall { return watersort_sim.rect(69.0 + col * 124.0, 232.0 + row * 102.0, 86.0, 86.0) }
+	watersort_sim.rect(139.0 + col * 102.0, 232.0 + row * 102.0, 84.0, 84.0)
+}
+
+/// The levels on the page being shown, as `first..end`.
+fn watersort_sim.page_range(g: watersort_sim.Game) -> (u64, u64) {
+	let first = g.levels_page * watersort_sim.PAGE_SIZE
+	(first, std.num.min(first + watersort_sim.PAGE_SIZE, watersort_sim.level_count(g.levels_tab)))
 }
 
 /// Placement of a whole panel: scale, then shift.
@@ -189,14 +196,14 @@ priv fn placed(g: watersort_sim.Game) -> Vec<watersort_sim.Button> {
 	match g.mode {
 		.Menu if tall => {
 			add(mut list, .Card { difficulty: .Easy }, 85.0, 496.0, 550.0, 280.0)
-			add(mut list, .Card { difficulty: .Hard }, 85.0, 800.0, 550.0, 280.0)
+			add(mut list, .Card { difficulty: .Medium }, 85.0, 800.0, 550.0, 280.0)
 			add(mut list, .LevelSelect, 40.0, 1110.0, 200.0, 88.0)
 			add(mut list, .Settings, 260.0, 1110.0, 200.0, 88.0)
 			add(mut list, .Quit, 480.0, 1110.0, 200.0, 88.0)
 		}
 		.Menu => {
 			add(mut list, .Card { difficulty: .Easy }, 270.0, 318.0, 350.0, 280.0)
-			add(mut list, .Card { difficulty: .Hard }, 660.0, 318.0, 350.0, 280.0)
+			add(mut list, .Card { difficulty: .Medium }, 660.0, 318.0, 350.0, 280.0)
 			add(mut list, .LevelSelect, 310.0, 636.0, 210.0, 64.0)
 			add(mut list, .Settings, 535.0, 636.0, 210.0, 64.0)
 			add(mut list, .Quit, 760.0, 636.0, 210.0, 64.0)
@@ -204,17 +211,22 @@ priv fn placed(g: watersort_sim.Game) -> Vec<watersort_sim.Button> {
 		.Levels => {
 			if tall {
 				add(mut list, .Back, 28.0, 32.0, 84.0, 84.0)
+				add(mut list, .Page { forward: false }, 56.0, 138.0, 64.0, 64.0)
 				add(mut list, .Tab { difficulty: .Easy }, 150.0, 138.0, 204.0, 64.0)
-				add(mut list, .Tab { difficulty: .Hard }, 366.0, 138.0, 204.0, 64.0)
+				add(mut list, .Tab { difficulty: .Medium }, 366.0, 138.0, 204.0, 64.0)
+				add(mut list, .Page { forward: true }, 600.0, 138.0, 64.0, 64.0)
 			} else {
 				add(mut list, .Back, 96.0, 40.0, 64.0, 64.0)
+				add(mut list, .Page { forward: false }, 350.0, 138.0, 56.0, 56.0)
 				add(mut list, .Tab { difficulty: .Easy }, 430.0, 138.0, 204.0, 56.0)
-				add(mut list, .Tab { difficulty: .Hard }, 646.0, 138.0, 204.0, 56.0)
+				add(mut list, .Tab { difficulty: .Medium }, 646.0, 138.0, 204.0, 56.0)
+				add(mut list, .Page { forward: true }, 874.0, 138.0, 56.0, 56.0)
 			}
-			for i in 0..watersort_sim.level_count(g.levels_tab) {
+			let (first, end) = watersort_sim.page_range(g)
+			for i in first..end {
 				list.push(watersort_sim.Button {
 					widget: .Cell { index: i },
-					rect: watersort_sim.cell_rect(g.levels_tab, i, tall),
+					rect: watersort_sim.cell_rect(i, tall),
 				})
 			}
 		}

@@ -88,16 +88,16 @@ priv fn play_solution(mut g: watersort_sim.Game, mut tick: Tick, level: u64) {
     }
 }
 
-priv fn hard_solution_offset(level: u64) -> u64 {
+priv fn medium_solution_offset(level: u64) -> u64 {
     let offset: u64 = 0
-    for i in 0..level { offset += HARD_SOLUTION_LENGTHS[i].to_u64() }
+    for i in 0..level { offset += MEDIUM_SOLUTION_LENGTHS[i].to_u64() }
     offset
 }
 
-priv fn play_hard_solution(mut g: watersort_sim.Game, mut tick: Tick, level: u64) {
-    let start = hard_solution_offset(level)
-    for i in 0..HARD_SOLUTION_LENGTHS[level].to_u64() {
-        let packed = HARD_SOLUTION_MOVES[start + i].to_u64()
+priv fn play_medium_solution(mut g: watersort_sim.Game, mut tick: Tick, level: u64) {
+    let start = medium_solution_offset(level)
+    for i in 0..MEDIUM_SOLUTION_LENGTHS[level].to_u64() {
+        let packed = MEDIUM_SOLUTION_MOVES[start + i].to_u64()
         pour_slots(mut g, mut tick, packed / 7, packed % 7)
     }
 }
@@ -424,9 +424,9 @@ test "a handheld pad alone can solve the level" {
     assert g.board.is_solved()
 }
 
-test "fifty easy levels are valid, balanced and distinct" {
-    assert LEVEL_COUNT == 50
-    let signatures: [u64; 50] = [0; 50]
+test "a hundred easy levels are valid, balanced and distinct" {
+    assert LEVEL_COUNT == 100
+    let signatures: [u64; 100] = [0; 100]
     for level in 0..LEVEL_COUNT {
         let g = watersort_sim.new_game_at(.Easy, level)
         assert g.level == level
@@ -486,7 +486,7 @@ test "every easy level is solved by its stored shortest solution" {
     assert offset == SOLUTION_MOVES.len()
 }
 
-test "winning advances to the next level, and level 50 loops to level 1" {
+test "winning advances to the next level, and level 100 loops to level 1" {
     let g = watersort_sim.new_game_at(.Easy, 4)
     let tick = new_tick()
     play_solution(mut g, mut tick, 4)
@@ -522,7 +522,7 @@ test "winning advances to the next level, and level 50 loops to level 1" {
     assert height(g, 2) == 4
     assert g.undo.len() == 0
 
-    // Solving level 50 and confirming starts a fresh run at level 1.
+    // Solving level 100 and confirming starts a fresh run at level 1.
     let fin = watersort_sim.new_game_at(.Easy, LEVEL_COUNT - 1)
     let tick2 = new_tick()
     play_solution(mut fin, mut tick2, LEVEL_COUNT - 1)
@@ -637,20 +637,20 @@ test "pause button, Escape and the main menu" {
     assert g2.quit
 }
 
-test "menu selects Easy or Hard with pad, keyboard, stick and mouse" {
+test "menu selects Easy or Medium with pad, keyboard, stick and mouse" {
     let g = watersort_sim.new_game()
     assert g.mode == .Menu
     assert g.difficulty == .Easy
     let tick = new_tick()
     tap_key(mut g, mut tick, RIGHT)
-    assert g.difficulty == .Hard
+    assert g.difficulty == .Medium
     tap_key(mut g, mut tick, LEFT)
     assert g.difficulty == .Easy
     // Holding the stick across the threshold selects once, without bouncing.
     tick.frame.axis_x = 1.0
     advance(mut tick, mut g)
     advance(mut tick, mut g)
-    assert g.difficulty == .Hard
+    assert g.difficulty == .Medium
     tick.frame.axis_x = -1.0
     advance(mut tick, mut g)
     advance(mut tick, mut g)
@@ -661,7 +661,7 @@ test "menu selects Easy or Hard with pad, keyboard, stick and mouse" {
     tap_key(mut g, mut tick, PAD_RIGHT)
     tap_key(mut g, mut tick, SPACE)
     assert g.mode == .Playing
-    assert g.difficulty == .Hard
+    assert g.difficulty == .Medium
     assert g.level == 0
     assert height(g, 0) == 4
     assert height(g, 4) == 4
@@ -679,9 +679,9 @@ test "menu selects Easy or Hard with pad, keyboard, stick and mouse" {
 
     let g3 = watersort_sim.new_game()
     let tick3 = new_tick()
-    click(mut g3, mut tick3, .Card { difficulty: .Hard })
+    click(mut g3, mut tick3, .Card { difficulty: .Medium })
     assert g3.mode == .Playing
-    assert g3.difficulty == .Hard
+    assert g3.difficulty == .Medium
     assert g3.level == 0
     assert cell_at(g3, 0) == 4
     // A click on the gap between cards does nothing.
@@ -694,15 +694,15 @@ test "menu selects Easy or Hard with pad, keyboard, stick and mouse" {
     assert g4.quit
 }
 
-test "ten hard levels use seven tubes and five balanced colours" {
-    assert HARD_LEVEL_COUNT == 10
+test "a hundred medium levels use seven tubes and five balanced colours" {
+    assert MEDIUM_LEVEL_COUNT == 100
     assert EASY_TUBES == 5
-    assert HARD_TUBES == 7
+    assert MEDIUM_TUBES == 7
     let previous: u64 = 0
-    for level in 0..HARD_LEVEL_COUNT {
-        let g = watersort_sim.new_game_at(.Hard, level)
+    for level in 0..MEDIUM_LEVEL_COUNT {
+        let g = watersort_sim.new_game_at(.Medium, level)
         assert g.mode == .Playing
-        assert g.difficulty == .Hard
+        assert g.difficulty == .Medium
         assert g.level == level
         assert g.board.count() == 7
         assert g.undo.len() == 0
@@ -726,12 +726,12 @@ test "ten hard levels use seven tubes and five balanced colours" {
         }
         assert height(g, 5) == 0
         assert height(g, 6) == 0
-        let len = HARD_SOLUTION_LENGTHS[level].to_u64()
+        let len = MEDIUM_SOLUTION_LENGTHS[level].to_u64()
         assert len >= previous
         assert len >= 13u64 && len <= 18u64
         previous = len
         for other in 0..level {
-            let other_cells = hard_level_cells(other)
+            let other_cells = medium_level_cells(other)
             let same: bool = true
             for i in 0..28u64 {
                 if cell_at(g, i) != other_cells[i] { same = false }
@@ -741,16 +741,16 @@ test "ten hard levels use seven tubes and five balanced colours" {
     }
 }
 
-test "every hard level is solved by its stored shortest solution" {
-    assert HARD_SOLUTION_LENGTHS.len() == HARD_LEVEL_COUNT
+test "every medium level is solved by its stored shortest solution" {
+    assert MEDIUM_SOLUTION_LENGTHS.len() == MEDIUM_LEVEL_COUNT
     let offset: u64 = 0
-    for level in 0..HARD_LEVEL_COUNT {
-        let len = HARD_SOLUTION_LENGTHS[level].to_u64()
-        assert offset == hard_solution_offset(level)
-        let g = watersort_sim.new_game_at(.Hard, level)
+    for level in 0..MEDIUM_LEVEL_COUNT {
+        let len = MEDIUM_SOLUTION_LENGTHS[level].to_u64()
+        assert offset == medium_solution_offset(level)
+        let g = watersort_sim.new_game_at(.Medium, level)
         let tick = new_tick()
         for step in 0..len {
-            let packed = HARD_SOLUTION_MOVES[offset + step].to_u64()
+            let packed = MEDIUM_SOLUTION_MOVES[offset + step].to_u64()
             let from = packed / 7
             let to = packed % 7
             assert from < 7 && to < 7
@@ -760,26 +760,26 @@ test "every hard level is solved by its stored shortest solution" {
         }
         assert g.mode == .Won
         assert g.board.is_solved()
-        assert g.hard_cleared == (level + 1 == HARD_LEVEL_COUNT)
+        assert g.medium_cleared == (level + 1 == MEDIUM_LEVEL_COUNT)
         offset += len
     }
-    assert offset == HARD_SOLUTION_MOVES.len()
+    assert offset == MEDIUM_SOLUTION_MOVES.len()
 }
 
-test "hard wins advance through the ladder and the last returns to menu" {
-    let g = watersort_sim.new_game_at(.Hard, 0)
+test "medium wins advance through the ladder and the last returns to menu" {
+    let g = watersort_sim.new_game_at(.Medium, 0)
     let tick = new_tick()
-    play_hard_solution(mut g, mut tick, 0)
+    play_medium_solution(mut g, mut tick, 0)
     assert g.mode == .Won
     assert g.level == 0
-    assert !g.hard_cleared
-    // Locked briefly, then confirm advances to Hard level 2.
+    assert !g.medium_cleared
+    // Locked briefly, then confirm advances to Medium level 2.
     click(mut g, mut tick, .Next)
     assert g.mode == .Won
     for _ in 0..70 { advance(mut tick, mut g) }
     click(mut g, mut tick, .Next)
     assert g.mode == .Playing
-    assert g.difficulty == .Hard
+    assert g.difficulty == .Medium
     assert g.level == 1
     assert height(g, 0) == 4
     assert height(g, 4) == 4
@@ -790,22 +790,22 @@ test "hard wins advance through the ladder and the last returns to menu" {
     assert cell_at(g, 0) == 4
     assert cell_at(g, 4) == 3
 
-    // Solving the tenth Hard level marks the mode cleared and returns to menu.
-    let fin = watersort_sim.new_game_at(.Hard, HARD_LEVEL_COUNT - 1)
+    // Solving the last Medium level marks the mode cleared and returns to menu.
+    let fin = watersort_sim.new_game_at(.Medium, MEDIUM_LEVEL_COUNT - 1)
     let tick2 = new_tick()
-    play_hard_solution(mut fin, mut tick2, HARD_LEVEL_COUNT - 1)
+    play_medium_solution(mut fin, mut tick2, MEDIUM_LEVEL_COUNT - 1)
     assert fin.mode == .Won
-    assert fin.hard_cleared
+    assert fin.medium_cleared
     assert fin.board.is_solved()
     for _ in 0..70 { advance(mut tick2, mut fin) }
     tap_key(mut fin, mut tick2, PAD_SOUTH)
     assert fin.mode == .Menu
-    assert fin.difficulty == .Hard
-    assert fin.hard_cleared
-    // Starting Hard again resets to level 1 and clears history.
+    assert fin.difficulty == .Medium
+    assert fin.medium_cleared
+    // Starting Medium again resets to level 1 and clears history.
     tap_key(mut fin, mut tick2, SPACE)
     assert fin.mode == .Playing
-    assert fin.difficulty == .Hard
+    assert fin.difficulty == .Medium
     assert fin.level == 0
     assert height(fin, 0) == 4
     assert height(fin, 4) == 4
@@ -814,10 +814,10 @@ test "hard wins advance through the ladder and the last returns to menu" {
     assert fin.undo.len() == 0
 }
 
-test "hard undo, restart, back and pause keep the hard board" {
-    let g = watersort_sim.new_game_at(.Hard, 0)
+test "medium undo, restart, back and pause keep the medium board" {
+    let g = watersort_sim.new_game_at(.Medium, 0)
     let tick = new_tick()
-    let first = HARD_SOLUTION_MOVES[0].to_u64()
+    let first = MEDIUM_SOLUTION_MOVES[0].to_u64()
     let from = first / 7
     let to = first % 7
     assert from == 0 && to == 5
@@ -826,33 +826,33 @@ test "hard undo, restart, back and pause keep the hard board" {
     assert cell_at(g, 0) == 4
     assert height(g, 0) == 3
     assert height(g, 5) == 1
-    // Undo restores the hard start.
+    // Undo restores the medium start.
     tap_key(mut g, mut tick, KEY_X)
     assert cell_at(g, 0) == 4
     assert height(g, 0) == 4
     assert height(g, 4) == 4
     assert height(g, 5) == 0
     assert g.undo.len() == 0
-    // Restart keeps Hard mode rather than hopping to Easy.
+    // Restart keeps Medium mode rather than hopping to Easy.
     pour_slots(mut g, mut tick, from, to)
     tap_key(mut g, mut tick, KEY_R)
-    assert g.difficulty == .Hard
+    assert g.difficulty == .Medium
     assert g.level == 0
     assert height(g, 0) == 4
     assert height(g, 1) == 4
     assert height(g, 4) == 4
     assert height(g, 5) == 0
     assert g.undo.len() == 0
-    // Pause freezes the hard board; Select leaves for the menu.
+    // Pause freezes the medium board; Select leaves for the menu.
     tap_key(mut g, mut tick, PAD_START)
     assert g.mode == .Paused
     tap_key(mut g, mut tick, PAD_SELECT)
     assert g.mode == .Menu
-    assert g.difficulty == .Hard
+    assert g.difficulty == .Medium
 }
 
-test "hard cursor wraps across all seven tubes" {
-    let g = watersort_sim.new_game_at(.Hard, 0)
+test "medium cursor wraps across all seven tubes" {
+    let g = watersort_sim.new_game_at(.Medium, 0)
     let tick = new_tick()
     tap_key(mut g, mut tick, PAD_LEFT)
     assert g.cursor == 6
@@ -865,17 +865,19 @@ test "hard cursor wraps across all seven tubes" {
 test "saves survive a round trip and ignore damage" {
     let s = watersort_sim.Save {}
     s.easy[0] = 3
-    s.easy[49] = 1
-    s.hard[9] = 2
+    s.easy[99] = 1
+    s.medium[99] = 2
     s.music = false
     s.motion = false
     let back = watersort_sim.Save.decode(s.encode())
-    assert back.easy[0] == 3 && back.easy[49] == 1 && back.hard[9] == 2
+    assert back.easy[0] == 3 && back.easy[99] == 1 && back.medium[99] == 2
     assert !back.music && back.sound && !back.motion
 
     let junk = watersort_sim.Save.decode("easy 9x3\nnonsense\nsound\n")
     assert junk.easy[0] == 0 && junk.easy[2] == 3
     assert junk.sound && junk.music
+    // Saves written before Medium got its name keep their stars.
+    assert watersort_sim.Save.decode("hard 32\n").medium[1] == 2
 }
 
 test "wins keep the best star count and the title card resumes there" {
@@ -914,15 +916,34 @@ test "level select opens any level and navigates its grid" {
 
     click(mut g, mut tick, .Pause)
     click(mut g, mut tick, .Levels)
-    click(mut g, mut tick, .Tab { difficulty: .Hard })
+    click(mut g, mut tick, .Tab { difficulty: .Medium })
     click(mut g, mut tick, .Cell { index: 6 })
-    assert g.difficulty == .Hard && g.level == 6
+    assert g.difficulty == .Medium && g.level == 6
     assert g.board.count() == 7
 
     click(mut g, mut tick, .Pause)
     click(mut g, mut tick, .Levels)
     tap_key(mut g, mut tick, ESCAPE)
     assert g.mode == .Menu
+}
+
+test "the level grid turns pages and opens on the next unsolved level" {
+    let g = watersort_sim.new_game()
+    for i in 0..60u64 { g.save.easy[i] = 1 }
+    let tick = new_tick()
+    click(mut g, mut tick, .LevelSelect)
+    assert g.levels_page == 1 && g.focus == .Cell { index: 60 }
+    assert watersort_sim.rect_of(g, .Cell { index: 49 }) is .None
+    click(mut g, mut tick, .Page { forward: true })
+    assert g.levels_page == 0
+    click(mut g, mut tick, .Page { forward: false })
+    assert g.levels_page == 1
+    click(mut g, mut tick, .Cell { index: 99 })
+    assert g.mode == .Playing && g.level == 99
+    click(mut g, mut tick, .Pause)
+    click(mut g, mut tick, .Levels)
+    click(mut g, mut tick, .Tab { difficulty: .Medium })
+    assert g.levels_page == 0
 }
 
 test "settings toggle, persist and mute effects" {
@@ -991,7 +1012,7 @@ test "every screen draws within the renderer's capacity" {
         }
         if scene == 3 {
             tap_key(mut g, mut tick, ESCAPE)
-            click(mut g, mut tick, .Card { difficulty: .Hard })
+            click(mut g, mut tick, .Card { difficulty: .Medium })
             click_slot(mut g, mut tick, 0)
             click_slot(mut g, mut tick, 5)
             for _ in 0..50 { advance(mut tick, mut g) }
@@ -1043,13 +1064,13 @@ test "both layouts keep every widget on screen and apart" {
         check_widgets(g)
         click(mut g, mut tick, .LevelSelect)
         check_widgets(g)
-        click(mut g, mut tick, .Tab { difficulty: .Hard })
+        click(mut g, mut tick, .Tab { difficulty: .Medium })
         check_widgets(g)
         click(mut g, mut tick, .Back)
         click(mut g, mut tick, .Settings)
         check_widgets(g)
         click(mut g, mut tick, .Back)
-        click(mut g, mut tick, .Card { difficulty: .Hard })
+        click(mut g, mut tick, .Card { difficulty: .Medium })
         check_widgets(g)
         click(mut g, mut tick, .Pause)
         check_widgets(g)
@@ -1065,7 +1086,7 @@ test "both layouts keep every widget on screen and apart" {
 test "a pouring tube stays on a tall screen" {
     let hw = TUBE_HW
     let hh = TUBE_HH
-    for difficulty in [watersort_sim.Difficulty.Easy, watersort_sim.Difficulty.Hard] {
+    for difficulty in [watersort_sim.Difficulty.Easy, watersort_sim.Difficulty.Medium] {
         let g = tall_game(difficulty)
         for from in 0..g.board.count() {
             for to in 0..g.board.count() {
@@ -1103,7 +1124,7 @@ test "turning the screen mid-level keeps the board and the taps" {
 }
 
 test "up and down move between the rows of a tall board" {
-    let g = tall_game(.Hard)
+    let g = tall_game(.Medium)
     let tick = new_tick()
     tap_key(mut g, mut tick, DOWN)
     assert g.cursor == 4

@@ -104,8 +104,11 @@ priv fn round_button(mut c: watersort_sim.Canvas, g: watersort_sim.Game, widget:
 		c.fill(watersort_sim.rect(m.x - 11.0, m.y - 13.0, 8.0, 26.0), 4.0, INK)
 		c.fill(watersort_sim.rect(m.x + 3.0, m.y - 13.0, 8.0, 26.0), 4.0, INK)
 	} else {
-		c.line(at(m.x + 6.0, m.y - 13.0), at(m.x - 7.0, m.y), 6.0, INK)
-		c.line(at(m.x - 7.0, m.y), at(m.x + 6.0, m.y + 13.0), 6.0, INK)
+		// A chevron, pointing left except for the next page.
+		let next = widget == .Page { forward: true }
+		let side: f32 = if next { -1.0 } else { 1.0 }
+		c.line(at(m.x + 6.0 * side, m.y - 13.0), at(m.x - 7.0 * side, m.y), 6.0, INK)
+		c.line(at(m.x - 7.0 * side, m.y), at(m.x + 6.0 * side, m.y + 13.0), 6.0, INK)
 	}
 	c.xf = saved
 }
@@ -286,7 +289,7 @@ priv fn star_row(mut c: watersort_sim.Canvas, center: spatial.Vec2, radius: f32,
 }
 
 priv fn difficulty_name(difficulty: watersort_sim.Difficulty) -> str {
-	if difficulty == .Hard { "Hard" } else { "Easy" }
+	if difficulty == .Medium { "Medium" } else { "Easy" }
 }
 
 priv fn hud(mut c: watersort_sim.Canvas, g: watersort_sim.Game) {
@@ -444,8 +447,8 @@ priv fn card(mut c: watersort_sim.Canvas, g: watersort_sim.Game, difficulty: wat
 	surface(mut c, r, 30.0, watersort_sim.mix(0x1d4663f4, 0x285a7cff, lit), watersort_sim.mix(0x10293ef4, 0x17384fff, lit))
 
 	let m = r.x + r.w * 0.5
-	let hard = difficulty == .Hard
-	let count: u64 = if hard { 5 } else { 3 }
+	let medium = difficulty == .Medium
+	let count: u64 = if medium { 5 } else { 3 }
 	for i in 0..count {
 		let x = m + (i.to_f32() - (count - 1).to_f32() * 0.5) * 50.0
 		let a = (i % count + 1).to_u8()
@@ -454,11 +457,11 @@ priv fn card(mut c: watersort_sim.Canvas, g: watersort_sim.Game, difficulty: wat
 		let bob: f32 = if g.save.motion { std.f32.sin(g.time * 2.0 + i.to_f32()) * lit * 4.0 } else { 0.0 }
 		glass_tube(
 			mut c, at(x, r.y + 90.0 + bob), 0.0, 17.0, 58.0, 2.5,
-			[a, b, d, a], if hard { 3.6 } else { 3.0 }, lit * 2.0 + 0.6, g.time * 4.0 + i.to_f32(), g.time,
+			[a, b, d, a], if medium { 3.6 } else { 3.0 }, lit * 2.0 + 0.6, g.time * 4.0 + i.to_f32(), g.time,
 		)
 	}
-	c.text(difficulty_name(difficulty), at(m, r.y + 186.0), 48.0, if hard { AMBER } else { AQUA })
-	let detail = if hard { "Five colours, seven tubes" } else { "Three colours, five tubes" }
+	c.text(difficulty_name(difficulty), at(m, r.y + 186.0), 48.0, if medium { AMBER } else { AQUA })
+	let detail = if medium { "Five colours, seven tubes" } else { "Three colours, five tubes" }
 	c.text(detail, at(m, r.y + 226.0), 20.0, MUTED, .Center, .Regular)
 
 	let total = watersort_sim.level_count(difficulty)
@@ -467,7 +470,7 @@ priv fn card(mut c: watersort_sim.Canvas, g: watersort_sim.Game, difficulty: wat
 	c.fill(bar, 4.0, 0x00000050)
 	if solved > 0 {
 		let w = std.f32.max(bar.w * solved.to_f32() / total.to_f32(), 8.0)
-		c.fill(watersort_sim.rect(bar.x, bar.y, w, bar.h), 4.0, if hard { AMBER } else { AQUA })
+		c.fill(watersort_sim.rect(bar.x, bar.y, w, bar.h), 4.0, if medium { AMBER } else { AQUA })
 	}
 	c.text("${solved} of ${total} solved", at(m, r.y + 268.0), 17.0, FAINT, .Center, .Regular)
 	c.xf = saved
@@ -476,7 +479,7 @@ priv fn card(mut c: watersort_sim.Canvas, g: watersort_sim.Game, difficulty: wat
 priv fn title(mut c: watersort_sim.Canvas, g: watersort_sim.Game) {
 	wordmark(mut c, g)
 	card(mut c, g, .Easy, 0.06)
-	card(mut c, g, .Hard, 0.11)
+	card(mut c, g, .Medium, 0.11)
 	let saved = c.xf
 	c.xf = enter(g, 0.16)
 	button(mut c, g, .LevelSelect, "Levels", false)
@@ -491,12 +494,14 @@ priv fn title(mut c: watersort_sim.Canvas, g: watersort_sim.Game) {
 priv fn levels(mut c: watersort_sim.Canvas, g: watersort_sim.Game) {
 	let saved = c.xf
 	round_button(mut c, g, .Back)
+	round_button(mut c, g, .Page { forward: false })
+	round_button(mut c, g, .Page { forward: true })
 	let middle = watersort_sim.design_size(g.tall).x * 0.5
 	c.text("Choose a level", at(middle, 74.0), 46.0, INK)
 
 	let pill: f32 = if g.tall { 80.0 } else { 68.0 }
 	c.fill(watersort_sim.rect(middle - 218.0, if g.tall { 130.0 } else { 132.0 }, 436.0, pill), pill * 0.5, 0x00000045)
-	for difficulty in [watersort_sim.Difficulty.Easy, watersort_sim.Difficulty.Hard] {
+	for difficulty in [watersort_sim.Difficulty.Easy, watersort_sim.Difficulty.Medium] {
 		let widget: watersort_sim.Widget = .Tab { difficulty }
 		let .Some(r) = watersort_sim.placed_rect(g, widget) else { continue }
 		let active = g.levels_tab == difficulty
@@ -511,12 +516,14 @@ priv fn levels(mut c: watersort_sim.Canvas, g: watersort_sim.Game) {
 		c.text(label, r.center(), 25.0, if active { AMBER_INK } else { MUTED })
 	}
 
-	let columns = watersort_sim.columns(g.levels_tab, g.tall)
-	for i in 0..watersort_sim.level_count(g.levels_tab) {
+	let columns = watersort_sim.columns(g.tall)
+	let (first, end) = watersort_sim.page_range(g)
+	for i in first..end {
 		let widget: watersort_sim.Widget = .Cell { index: i }
-		let r = watersort_sim.cell_rect(g.levels_tab, i, g.tall)
+		let r = watersort_sim.cell_rect(i, g.tall)
 		// A diagonal wave across the grid.
-		let delay = (i % columns + i / columns).to_f32() * 0.014
+		let slot = i - first
+		let delay = (slot % columns + slot / columns).to_f32() * 0.014
 		c.xf = widget_xf(g, widget, r, enter(g, delay))
 		let lit = g.glow(widget)
 		let stars = g.save.stars(g.levels_tab, i)
@@ -584,8 +591,8 @@ priv fn won(mut c: watersort_sim.Canvas, g: watersort_sim.Game) {
 	c.xf = watersort_sim.Xf { dy: rise, alpha: t }
 	panel(mut c, watersort_sim.rect(410.0, 148.0, 460.0, 514.0))
 
-	let last_hard = g.difficulty == .Hard && g.level + 1 == HARD_LEVEL_COUNT
-	c.text(if last_hard { "Hard mode complete" } else { "Level complete" }, at(640.0, 214.0), 44.0, INK)
+	let last_medium = g.difficulty == .Medium && g.level + 1 == MEDIUM_LEVEL_COUNT
+	c.text(if last_medium { "Medium mode complete" } else { "Level complete" }, at(640.0, 214.0), 44.0, INK)
 
 	let earned = watersort_sim.stars_for(g.undo.len(), g.par()).to_u64()
 	for i in 0..3u64 {
@@ -608,7 +615,7 @@ priv fn won(mut c: watersort_sim.Canvas, g: watersort_sim.Game) {
 	let verdict = if g.undo.len() <= g.par() { "The shortest solution there is" } else { "Shortest possible is ${g.par()}" }
 	c.text(verdict, at(640.0, 444.0), 21.0, MUTED, .Center, .Regular)
 
-	button(mut c, g, .Next, if last_hard { "Finish" } else { "Next level" }, true, 32.0)
+	button(mut c, g, .Next, if last_medium { "Finish" } else { "Next level" }, true, 32.0)
 	button(mut c, g, .Replay, "Replay", false, 23.0)
 	button(mut c, g, .Levels, "Levels", false, 23.0)
 	c.xf = saved

@@ -5,7 +5,7 @@ namespace watersort_sim;
 
 pub const watersort_sim.CAPACITY: u64 = 4
 pub const watersort_sim.EASY_TUBES: u64 = 5
-pub const watersort_sim.HARD_TUBES: u64 = 7
+pub const watersort_sim.MEDIUM_TUBES: u64 = 7
 
 /// Colour ids: 0 empty, 1 red, 2 yellow, 3 blue, 4 green, 5 purple.
 @derive(Copy, ecs.CanonicalEq, std.Show, std.Json, bind.Pack)

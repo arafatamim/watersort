@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Generate games/watersort/levels.blood: 50 Easy + 10 Hard boards.
+"""Generate games/watersort/levels.blood: 100 Easy + 100 Medium boards.
 
 Easy: three colours, five tubes (three mixed full and two empty), four units of
 each colour, unique up to colour renaming and tube reordering, shortest 4-11.
-Hard: five colours, seven tubes (five mixed full and two empty), shortest
+Medium: five colours, seven tubes (five mixed full and two empty), shortest
 13-18 pours. Every stored solution is verified with breadth-first search over
 the real pour rules. Re-run from the repository root:
 
     python3 tools/watersort/levels.py
 """
+import random
 from collections import defaultdict, deque
 from itertools import permutations, product
 from pathlib import Path
@@ -19,9 +20,9 @@ OUT = ROOT / "games" / "watersort_sim" / "levels.blood"
 BLUE, YELLOW, RED = 3, 2, 1
 # Canonical colours 0, 1, 2 map to our blue, yellow, red.
 COLOR_MAP = (BLUE, YELLOW, RED)
-LEVEL_COUNT = 50
-# 2 + 2 + 8 + 8 + 10 + 10 + 6 + 4 = 50, levels 5..12 sit at depth 6.
-DEPTH_COUNTS = {4: 2, 5: 2, 6: 8, 7: 8, 8: 10, 9: 10, 10: 6, 11: 4}
+LEVEL_COUNT = 100
+# Sums to 100. Levels 1-4 stay below depth 6, so that level 5 is the first at 6.
+DEPTH_COUNTS = {4: 2, 5: 2, 6: 16, 7: 20, 8: 24, 9: 20, 10: 12, 11: 4}
 
 # The phone game's Easy Level 5, kept as our level 5.
 ORIGINAL_CELLS = (
@@ -29,10 +30,11 @@ ORIGINAL_CELLS = (
 )
 ORIGINAL_MOVES = ((2, 4), (1, 3), (0, 3), (1, 4), (1, 0), (2, 0))
 
-# Hard mode: ten 5-colour boards with seven tubes (five mixed full tubes and
-# two empty tubes). Each entry is seven 4-cell tubes, bottom to top; colours
-# 1..5 are red, yellow, blue, green, purple and 0 is empty.
-HARD_LEVELS = (
+# Medium mode: 100 five-colour boards with seven tubes (five mixed full tubes and
+# two empty tubes). These ten are hand-kept; seeded random boards fill the rest.
+# Each entry is seven 4-cell tubes, bottom to top; colours 1..5 are red, yellow,
+# blue, green, purple and 0 is empty.
+MEDIUM_SEEDS = (
     ((4, 3, 4, 3), (1, 4, 1, 1), (4, 1, 3, 3), (2, 2, 5, 5), (2, 5, 2, 5), (), ()),
     ((4, 4, 2, 1), (3, 5, 3, 4), (5, 4, 1, 2), (1, 2, 2, 5), (3, 3, 5, 1), (), ()),
     ((5, 2, 4, 2), (3, 4, 4, 5), (2, 4, 5, 3), (1, 3, 1, 5), (2, 3, 1, 1), (), ()),
@@ -44,7 +46,40 @@ HARD_LEVELS = (
     ((4, 2, 5, 2), (1, 3, 5, 2), (4, 1, 3, 1), (4, 2, 5, 3), (4, 1, 3, 5), (), ()),
     ((1, 4, 3, 4), (1, 5, 4, 5), (2, 3, 2, 4), (3, 5, 1, 2), (1, 5, 3, 2), (), ()),
 )
-HARD_DEPTHS = (13, 13, 15, 15, 15, 16, 16, 17, 18, 18)
+# Shortest pours -> levels at that length; sums to 100.
+MEDIUM_DEPTH_COUNTS = {13: 8, 14: 14, 15: 24, 16: 26, 17: 18, 18: 10}
+
+
+def medium_boards():
+    """(depth, cells, moves) for every Medium level, easiest first."""
+    buckets = {depth: [] for depth in MEDIUM_DEPTH_COUNTS}
+    seen = set()
+
+    def offer(cells):
+        state = tuple(tuple(tube) for tube in cells)
+        canonical = canon5(state)
+        if canonical in seen:
+            return
+        seen.add(canonical)
+        found = shortest(state)
+        if found is None:
+            return
+        depth, moves = found
+        if len(buckets.get(depth, ())) < MEDIUM_DEPTH_COUNTS.get(depth, 0):
+            buckets[depth].append((depth, cells, moves))
+
+    for cells in MEDIUM_SEEDS:
+        offer(cells)
+    assert sum(map(len, buckets.values())) == len(MEDIUM_SEEDS)
+    rng = random.Random(1)
+    units = [color for color in range(1, 6) for _ in range(4)]
+    while any(len(buckets[d]) < n for d, n in MEDIUM_DEPTH_COUNTS.items()):
+        rng.shuffle(units)
+        tubes = tuple(tuple(units[i:i + 4]) for i in range(0, 20, 4))
+        if all(len(set(tube)) > 1 for tube in tubes):
+            offer(tubes + ((), ()))
+    return [level for depth in sorted(buckets) for level in buckets[depth]]
+
 
 
 def canon5(state):
@@ -97,8 +132,9 @@ def pours(state):
 
 
 def shortest(state):
+    """(pours, moves) of a shortest solution, or None if there is none."""
     queue = deque([state])
-    distance = {state: 0}
+    seen = {tuple(sorted(state))}
     parent = {}
     goal = None
     while queue:
@@ -107,11 +143,13 @@ def shortest(state):
             goal = current
             break
         for nxt, src, dst in pours(current):
-            if nxt not in distance:
-                distance[nxt] = distance[current] + 1
+            key = tuple(sorted(nxt))
+            if key not in seen:
+                seen.add(key)
                 parent[nxt] = (current, src, dst)
                 queue.append(nxt)
-    assert goal is not None, f"unsolvable board {state}"
+    if goal is None:
+        return None
     path = []
     current = goal
     while current in parent:
@@ -119,7 +157,7 @@ def shortest(state):
         path.append((src, dst))
         current = previous
     path.reverse()
-    return distance[goal], path
+    return len(path), path
 
 
 def all_candidates():
@@ -234,36 +272,23 @@ def main():
         all_moves.extend(src * 5 + dst for src, dst in moves)
         all_depths.append(depth)
 
-    hard_boards = []
-    hard_paths = []
-    hard_depths = []
-    hard_packed = []
-    hard_canons = set()
-    for index, cells in enumerate(HARD_LEVELS):
-        state = tuple(tuple(c for c in tube if c) for tube in cells)
-        counts = [sum(tube.count(c) for tube in state) for c in range(1, 6)]
-        assert counts == [4, 4, 4, 4, 4], (index, counts)
-        assert all(len(tube) == 4 and len(set(tube)) > 1 for tube in state[:5])
-        assert all(len(tube) == 0 for tube in state[5:])
-        depth, moves = shortest(state)
-        assert depth == HARD_DEPTHS[index], (index, depth)
+    medium = []
+    medium_depths = []
+    medium_packed = []
+    for depth, cells, moves in medium_boards():
         verify(cells, moves, depth)
-        canonical = canon5(state)
-        assert canonical not in hard_canons, f"duplicate Hard board {index}"
-        hard_canons.add(canonical)
-        hard_boards.append(cells)
-        hard_paths.append(moves)
-        hard_depths.append(depth)
-        hard_packed.extend(src * 7 + dst for src, dst in moves)
+        medium.append(cells)
+        medium_depths.append(depth)
+        medium_packed.extend(src * 7 + dst for src, dst in moves)
 
     lines = []
-    lines.append("/// 50 Easy boards (4-11 pours) and 10 Hard boards (13-18 pours).")
+    lines.append("/// 100 Easy boards (4-11 pours) and 100 Medium boards (13-18 pours).")
     lines.append("/// Generated and verified by tools/watersort/levels.py.")
     lines.append("/// Easy: 5 tubes, 3 colours (20 cells).")
-    lines.append("/// Hard: 7 tubes, 5 colours (28 cells).")
+    lines.append("/// Medium: 7 tubes, 5 colours (28 cells).")
     lines.append("/// Each tube is four cells from bottom to top:")
     lines.append("/// 0 empty, 1 red, 2 yellow, 3 blue, 4 green, 5 purple.")
-    lines.append("/// Easy: 3 mixed full + 2 empty. Hard: 5 mixed full + 2 empty.")
+    lines.append("/// Easy: 3 mixed full + 2 empty. Medium: 5 mixed full + 2 empty.")
     lines.append("namespace watersort_sim;")
     lines.append("")
     lines.append(f"priv const LEVEL_COUNT: u64 = {LEVEL_COUNT}")
@@ -273,7 +298,7 @@ def main():
         flat = [cell for tube in cells for cell in tube]
         if index:
             lines.append("")
-        lines.append(f"    // {index + 1:02d}: {depth} pours")
+        lines.append(f"    // {index + 1:03d}: {depth} pours")
         for start in range(0, 20, 10):
             chunk = ", ".join(str(v) for v in flat[start:start + 10])
             comma = "," if start + 10 < 20 or index + 1 < LEVEL_COUNT else ""
@@ -295,7 +320,7 @@ def main():
         chunk = ", ".join(str(v) for v in all_moves[offset:offset + length])
         offset += length
         comma = "," if index + 1 < LEVEL_COUNT else ""
-        lines.append(f"    {chunk}{comma}  // {index + 1:02d}")
+        lines.append(f"    {chunk}{comma}  // {index + 1:03d}")
     lines.append("]")
     lines.append("")
     lines.append("priv fn level_cells(index: u64) -> [u8; 20] {")
@@ -306,54 +331,54 @@ def main():
     lines.append("    cells")
     lines.append("}")
     lines.append("")
-    lines.append("/// Ten Hard-mode levels: five colours (red, yellow, blue, green,")
+    lines.append("/// Medium-mode levels: five colours (red, yellow, blue, green,")
     lines.append("/// purple), five mixed full tubes and two empty tubes in a seven-tube row.")
-    lines.append(f"priv const HARD_LEVEL_COUNT: u64 = {len(HARD_LEVELS)}")
+    lines.append(f"priv const MEDIUM_LEVEL_COUNT: u64 = {len(medium)}")
     lines.append("")
-    lines.append(f"priv const HARD_LEVEL_CELLS: [u8; {len(HARD_LEVELS) * 28}] = [")
-    for index, (depth, cells) in enumerate(zip(hard_depths, hard_boards)):
+    lines.append(f"priv const MEDIUM_LEVEL_CELLS: [u8; {len(medium) * 28}] = [")
+    for index, (depth, cells) in enumerate(zip(medium_depths, medium)):
         flat = [cell for tube in cells for cell in (tuple(tube) + (0,) * (4 - len(tube)))]
         assert len(flat) == 28
         if index:
             lines.append("")
-        lines.append(f"    // {index + 1:02d}: {depth} pours")
+        lines.append(f"    // {index + 1:03d}: {depth} pours")
         for start in range(0, 28, 14):
             chunk = ", ".join(str(v) for v in flat[start:start + 14])
-            comma = "," if start + 14 < 28 or index + 1 < len(HARD_LEVELS) else ""
+            comma = "," if start + 14 < 28 or index + 1 < len(medium) else ""
             lines.append(f"    {chunk}{comma}")
     lines.append("]")
     lines.append("")
-    lines.append("/// Move history lengths for the stored shortest Hard solutions.")
-    lines.append(f"priv const HARD_SOLUTION_LENGTHS: [u8; {len(HARD_LEVELS)}] = [")
-    for start in range(0, len(HARD_LEVELS), 10):
-        chunk = ", ".join(str(v) for v in hard_depths[start:start + 10])
-        comma = "," if start + 10 < len(HARD_LEVELS) else ""
+    lines.append("/// Move history lengths for the stored shortest Medium solutions.")
+    lines.append(f"priv const MEDIUM_SOLUTION_LENGTHS: [u8; {len(medium)}] = [")
+    for start in range(0, len(medium), 10):
+        chunk = ", ".join(str(v) for v in medium_depths[start:start + 10])
+        comma = "," if start + 10 < len(medium) else ""
         lines.append(f"    {chunk}{comma}")
     lines.append("]")
     lines.append("")
-    lines.append("/// Shortest Hard solutions, each move packed as from * 7 + to.")
-    lines.append(f"priv const HARD_SOLUTION_MOVES: [u8; {len(hard_packed)}] = [")
+    lines.append("/// Shortest Medium solutions, each move packed as from * 7 + to.")
+    lines.append(f"priv const MEDIUM_SOLUTION_MOVES: [u8; {len(medium_packed)}] = [")
     offset = 0
-    for index, length in enumerate(hard_depths):
-        chunk = ", ".join(str(v) for v in hard_packed[offset:offset + length])
+    for index, length in enumerate(medium_depths):
+        chunk = ", ".join(str(v) for v in medium_packed[offset:offset + length])
         offset += length
-        comma = "," if index + 1 < len(HARD_LEVELS) else ""
-        lines.append(f"    {chunk}{comma}  // {index + 1:02d}")
+        comma = "," if index + 1 < len(medium) else ""
+        lines.append(f"    {chunk}{comma}  // {index + 1:03d}")
     lines.append("]")
     lines.append("")
-    lines.append("priv fn hard_level_cells(index: u64) -> [u8; 28] {")
+    lines.append("priv fn medium_level_cells(index: u64) -> [u8; 28] {")
     lines.append("    let cells: [u8; 28] = [0; 28]")
-    lines.append("    if index >= HARD_LEVEL_COUNT { return cells }")
+    lines.append("    if index >= MEDIUM_LEVEL_COUNT { return cells }")
     lines.append("    let base = index * 28")
-    lines.append("    for i in 0..28u64 { cells[i] = HARD_LEVEL_CELLS[base + i] }")
+    lines.append("    for i in 0..28u64 { cells[i] = MEDIUM_LEVEL_CELLS[base + i] }")
     lines.append("    cells")
     lines.append("}")
     lines.append("")
     OUT.write_text("\n".join(lines))
     print(f"wrote {OUT.relative_to(ROOT)}: {len(levels)} easy levels, "
           f"{len(all_moves)} easy moves, depths {min(all_depths)}..{max(all_depths)}")
-    print(f"hard levels: {len(HARD_LEVELS)}, depths {hard_depths}, "
-          f"{len(hard_packed)} moves")
+    print(f"medium levels: {len(medium)}, depths {medium_depths}, "
+          f"{len(medium_packed)} moves")
 
 
 if __name__ == "__main__":
