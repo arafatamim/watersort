@@ -13,7 +13,7 @@ Package {
 		linux: Link {
 			c_sources: ["csrc/host.c"]
 			c_flags: ["-std=c11", "-Wall", "-Wextra", "-I.build"]
-			libs: ["SDL3", "vulkan"]
+			libs: ["SDL2", "GLESv2"]
 		}
 	}
 }

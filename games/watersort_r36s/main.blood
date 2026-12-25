@@ -1,7 +1,7 @@
 namespace watersort_r36s;
 
 // The host for the R36S and similar Linux handhelds. `csrc/host.c` owns the
-// screen and the buttons through SDL3 and Vulkan; sound goes to ALSA through
+// screen and the buttons through SDL2 and OpenGL ES; sound goes to ALSA through
 // the engine's mixer. It runs from its own folder, where the sounds, the baked
 // fonts and the save file live.
 

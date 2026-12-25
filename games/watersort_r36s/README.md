@@ -1,47 +1,49 @@
 # Water Sort for the R36S
 
-The host for the R36S and similar Linux handhelds with SDL3 and Vulkan, at
-640x480.
+The host for the R36S and similar aarch64 Linux handhelds with SDL2 and
+OpenGL ES 3.0, at 640x480. It runs on stock ArkOS (glibc 2.30), dArkOS,
+ROCKNIX, Arch-R and other firmwares that ship SDL2 and the Mali GLES drivers,
+including the 5.10 kernel images.
 
-    games/watersort_r36s/build.sh                    # build only
+## PortMaster
+
+    games/watersort_r36s/build.sh                    # build and package
     games/watersort_r36s/build.sh ark@192.168.7.2    # build and copy over SSH
 
-The result is in `build/ports`. Copy its contents to `/roms/ports` and launch
-`WaterSortRemake` from the Ports menu. It keeps progress
-in `watersort-bloody/save.txt`. `watersort-bloody/log.txt`
-holds the last run's messages, with the frame rate every 300 frames.
+The result is a PortMaster-ready port in `build/portmaster/watersort/` and the
+installable `build/watersort.zip`. `build/ports/` holds the same launch script
+and game folder in `/roms/ports` layout for copying to an SD card by hand.
+The launch script is `Water Sort.sh`; the game folder is `watersort/`, which
+keeps progress in `save.txt` and the last run's log in `log.txt`.
 
-`cover.png` is the Ports menu cover. `build.sh` copies it into
-`watersort-bloody/` and, when deploying over SSH, adds the game with that cover
-to `/roms/ports/gamelist.xml`.
+`port.json`, `gameinfo.xml`, `README.md`, `screenshot.jpg` and `cover.png`
+are the PortMaster metadata and 640x480 artwork. `build.sh` copies them into
+the package and, when deploying over SSH, adds the game to
+`/roms/ports/gamelist.xml`.
 
 ## Building
 
-It needs clang, lld, cargo, Python 3 and Blood, and the handheld's system files
-in `R36S_SYSROOT` (by default `../r36s-sysroot`, beside this repository):
-`/usr/include`, the crt files and libraries, and SDL3 and Vulkan headers under
-`extra/include`. The first build downloads Debian's ALSA library and kernel
-headers into `.alsa` and `.uapi`, and builds `naga` into `.naga`.
+It needs Blood 0.0.22, clang, lld, curl, bsdtar, Python 3 and FreeType on the
+build machine. The first build downloads the Debian 10 (Buster) arm64
+development packages into `.build/sysroot`; set `R36S_SYSROOT` to use another
+sysroot. The binary is compiled for plain Armv8.0 (`BLOOD_CPU=generic`), and
+its highest required glibc symbol is checked against 2.28 before packaging.
 
 ## How it works
 
-The handheld's SDL3 gives Vulkan no window to draw into, and the engine's
-`wgpu` needs one. So `csrc/host.c` draws `watersort_kit`'s shapes with Vulkan
-itself, and `build.sh` translates the shader to SPIR-V. SDL is used for the
-buttons.
+`csrc/host.c` draws `watersort_kit`'s shapes with SDL2 + OpenGL ES 3.0, using
+the GLES translation of the engine shader in `csrc/shader.vert` and
+`csrc/shader.frag`. SDL2 owns the KMS/DRM screen and the buttons; sound goes
+to ALSA through the engine's mixer. The font atlas is baked into `fonts.bin`
+by the desktop build, because the handheld has no FreeType.
 
-With no window system running, Vulkan drives the screen through
-`VK_KHR_display`. Otherwise the picture is read back and SDL shows it, which is
-how it runs on a desktop. On the R36S the first way reaches 55 to 58 frames a
-second on a 59 Hz panel, and the second about 28.
+The binary needs the firmware's own `libSDL2-2.0.so.0`, `libGLESv2.so.2` and
+`libasound.so.2`; it does not require Vulkan, SDL3 or a newer glibc.
 
-That needs full clock speeds: the default governors leave the chip at 400 MHz.
-The launcher sets them to `performance` while the game runs, then restores them.
+That needs full clock speeds to hold 60 frames a second; PortMaster's
+`pm_platform_helper` handles the platform setup.
 
-The wide layout hangs its empty margins off the 4:3 screen, so everything is
-drawn about an eighth larger than a plain fit would give.
-
-To try it on a desktop, build for the PC and run it in a folder holding
+To try the host on a desktop, build for the PC and run it in a folder holding
 `fonts.bin` and the sounds. `WATERSORT_WINDOW=1` opens a window, and
 `WATERSORT_SHOT=shot.ppm` saves the screen after two seconds and quits.
 
@@ -59,3 +61,14 @@ Over SSH, the screen is free only while EmulationStation is stopped
 | Restart | X, R1 |
 | Pause | Start, Select |
 | Quit | Start and Select together |
+
+## Notes
+
+Thanks to the [Blood](https://github.com/anomalyco/blood) and
+[Bloody](https://github.com/devteapot/bloody) projects for the language and
+engine.
+
+## Compile
+
+See [Building](#building), or the
+[repository](https://github.com/arafatamim/watersort) for source and updates.

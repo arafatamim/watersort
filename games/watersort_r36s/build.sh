@@ -1,111 +1,187 @@
 #!/usr/bin/env bash
-# Builds Water Sort for the R36S into games/watersort_r36s/build/ports, and
-# copies it to the handheld when given user@host.
+# Builds Water Sort for the R36S and similar aarch64 Linux handhelds, and
+# packages it in PortMaster layout. With user@host it also installs it over SSH.
 #
-#   games/watersort_r36s/build.sh [ark@192.168.7.2]
+#   games/watersort_r36s/build.sh [user@host]
 #
-# R36S_SYSROOT must hold the device's /usr/include, crt files and libraries
-# (glibc, SDL3, libvulkan), with SDL3 and Vulkan headers under extra/include.
-# Also needs clang, lld, cargo, Python 3 and Blood. Fetches the ALSA library and
-# kernel headers and builds naga on the first run.
+# The build downloads a Debian 10 (Buster, glibc 2.28) arm64 sysroot into
+# .build/sysroot, so the binary runs on ArkOS (glibc 2.30) and newer firmwares
+# as well as dArkOS and ROCKNIX. It uses SDL2 and OpenGL ES 3.0, which every
+# R36S firmware provides; Vulkan is not required.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 work=$here/.build
-out=$here/build/ports
+out=$here/build
+pkg=$out/portmaster/watersort
+portdir=$pkg/watersort
 blood=$(command -v blood || echo "$HOME/.blood/bin/blood")
-export R36S_SYSROOT=${R36S_SYSROOT:-$root/../r36s-sysroot}
-export R36S_ALSA=$here/.alsa
-export R36S_UAPI=$here/.uapi
-[[ -f $R36S_SYSROOT/usr/lib/aarch64-linux-gnu/libSDL3.so ]] || {
-	echo "no R36S sysroot at $R36S_SYSROOT" >&2
-	exit 1
+export R36S_SYSROOT=${R36S_SYSROOT:-$work/sysroot}
+
+# Downloads a Debian package, checks it and unpacks it into the sysroot.
+fetch_deb() {
+	local name=$1 sum=$2 path=$3
+	local file=$R36S_SYSROOT/.debs/$name
+	if [[ ! -f $file ]]; then
+		mkdir -p "$R36S_SYSROOT/.debs"
+		curl -sSfL --retry 2 -o "$file" "https://archive.debian.org/debian/pool/main/$path"
+	fi
+	echo "$sum  $file" | sha256sum -c - >/dev/null
+	local tmp
+	tmp=$(mktemp -d)
+	bsdtar -xf "$file" -C "$tmp"
+	bsdtar -xf "$tmp"/data.tar.* -C "$R36S_SYSROOT"
+	rm -rf "$tmp"
 }
 
-# Downloads a Debian package of the release the sysroot comes from, checks it and
-# unpacks it into a directory of its own.
-unpack() {
-	local path=$1 sum=$2 temp
-	temp=$(mktemp -d)
-	curl -sSfL -o "$temp/package.deb" "http://deb.debian.org/debian/pool/main/$path"
-	echo "$sum  $temp/package.deb" | sha256sum -c - >&2
-	mkdir "$temp/deb" "$temp/data"
-	bsdtar -xf "$temp/package.deb" -C "$temp/deb"
-	bsdtar -xf "$temp"/deb/data.tar.* -C "$temp/data"
-	echo "$temp/data"
-}
+if [[ ! -f $R36S_SYSROOT/usr/lib/aarch64-linux-gnu/libSDL2.so ]]; then
+	echo "Fetching Debian 10 arm64 sysroot..."
+	rm -rf "$R36S_SYSROOT"
+	mkdir -p "$R36S_SYSROOT"
+	fetch_deb libc6_2.28-10+deb10u1_arm64.deb \
+		09f5e92b1527cdc06b757499bb4d97ddf1b064fc3d163f978e5de18b131cd330 \
+		g/glibc/libc6_2.28-10+deb10u1_arm64.deb
+	fetch_deb libc6-dev_2.28-10+deb10u1_arm64.deb \
+		04097716018288cef8b82339faa1a9847838b89f39574b5b169f4657da8bf269 \
+		g/glibc/libc6-dev_2.28-10+deb10u1_arm64.deb
+	fetch_deb libgcc1_8.3.0-6_arm64.deb \
+		2851ac25d12958586c035de5ec4f2fc17272dec48f776dd0dd24c62f62674fd9 \
+		g/gcc-8/libgcc1_8.3.0-6_arm64.deb
+	fetch_deb libgcc-8-dev_8.3.0-6_arm64.deb \
+		d8385c0106d4ac559ada75b162aecb9d507a67da3ac8742eb32258f501d07c7e \
+		g/gcc-8/libgcc-8-dev_8.3.0-6_arm64.deb
+	fetch_deb libsdl2-2.0-0_2.0.9+dfsg1-1_arm64.deb \
+		9b6095f134e3d65edd789ffc44a5ea727ebf6b30e5bc84af5068769f5499027f \
+		libs/libsdl2/libsdl2-2.0-0_2.0.9+dfsg1-1_arm64.deb
+	fetch_deb libsdl2-dev_2.0.9+dfsg1-1_arm64.deb \
+		f234435019e3178c4f89afe7fd2f38d098a016d0c2aafbadeaf87e8743839098 \
+		libs/libsdl2/libsdl2-dev_2.0.9+dfsg1-1_arm64.deb
+	fetch_deb libasound2_1.1.8-1_arm64.deb \
+		af663d07d10b085f590c539772dbf70b279df187210ea818446dfd896487adee \
+		a/alsa-lib/libasound2_1.1.8-1_arm64.deb
+	fetch_deb libasound2-dev_1.1.8-1_arm64.deb \
+		617ed035bd7caaab64c7f68e5b673bd60160eb536b9e7ca3c748cc9c46949ffe \
+		a/alsa-lib/libasound2-dev_1.1.8-1_arm64.deb
+	fetch_deb libgles2_1.1.0-1_arm64.deb \
+		b97d9afedf79d0cd39b11ab216c0f1a19475df0514e87846da3a07f731819229 \
+		libg/libglvnd/libgles2_1.1.0-1_arm64.deb
+	fetch_deb libglvnd-dev_1.1.0-1_arm64.deb \
+		9fc82c30a8fc56a9228979f5af1659279cbb90ddca83614fee4fd6e45d2e11ad \
+		libg/libglvnd/libglvnd-dev_1.1.0-1_arm64.deb
+	fetch_deb libgles2-mesa-dev_18.3.6-2+deb10u1_arm64.deb \
+		5f33b8e15718ef967431667b11bfc26006e706d9a622434453ec078846d46d5e \
+		m/mesa/libgles2-mesa-dev_18.3.6-2+deb10u1_arm64.deb
+	fetch_deb mesa-common-dev_18.3.6-2+deb10u1_arm64.deb \
+		8904ad81e0441a61a7a87ac0828c920cd171a6ef4538b392f0ea0175950f1184 \
+		m/mesa/mesa-common-dev_18.3.6-2+deb10u1_arm64.deb
+	fetch_deb linux-libc-dev_4.19.249-2_arm64.deb \
+		e9a92d71d62655f673433c345a03fecaa4292f93c6572b28fd3d16dcfd1cc7f6 \
+		l/linux/linux-libc-dev_4.19.249-2_arm64.deb
 
-# The sysroot has the ALSA headers but no library to link. The handheld runs its
-# own.
-if [[ ! -f $R36S_ALSA/libasound.so ]]; then
-	data=$(unpack a/alsa-lib/libasound2t64_1.2.14-1+deb13u1_arm64.deb \
-		9c808d819ccddc37c793dd3186c2ecd858b2feb2474cebb883f70386e7890d39)
-	mkdir -p "$R36S_ALSA"
-	cp "$data"/usr/lib/aarch64-linux-gnu/libasound.so.2.0.0 "$R36S_ALSA/libasound.so"
+	# Make absolute symlinks relative so lld finds the libraries inside the
+	# sysroot rather than falling back to static archives.
+	python3 - "$R36S_SYSROOT" <<'PY'
+import os, sys
+from pathlib import Path
+root = Path(sys.argv[1]).resolve()
+for dirpath, dirnames, filenames in os.walk(root):
+    if '.debs' in Path(dirpath).parts:
+        continue
+    for name in dirnames + filenames:
+        link = Path(dirpath) / name
+        if not link.is_symlink():
+            continue
+        target = os.readlink(link)
+        if target.startswith('/'):
+            inside = root / target.lstrip('/')
+            if inside.exists():
+                link.unlink()
+                link.symlink_to(os.path.relpath(inside, link.parent))
+PY
+	# lld resolves -lgcc_s from a real shared object on this old gcc layout.
+	rm -f "$R36S_SYSROOT/usr/lib/gcc/aarch64-linux-gnu/8/libgcc_s.so"
+	cp "$R36S_SYSROOT/lib/aarch64-linux-gnu/libgcc_s.so.1" \
+		"$R36S_SYSROOT/usr/lib/gcc/aarch64-linux-gnu/8/libgcc_s.so"
 fi
 
-# The sysroot's kernel headers are links into a folder it may lack.
-if [[ ! -f $R36S_UAPI/asm/errno.h ]]; then
-	data=$(unpack l/linux/linux-libc-dev_6.12.107-1_all.deb \
-		dc68dd53c7356598d005866da0d19d7bd33af2a62971aced624cdf04492902b4)
-	mkdir -p "$R36S_UAPI"
-	cp -r "$data"/usr/lib/linux/uapi/arm64/asm "$R36S_UAPI/"
-fi
-
-# naga, of the same release as the wgpu the other builds use.
-naga=$here/.naga/bin/naga
-[[ -x $naga ]] || cargo install naga-cli --version '^29' --locked --root "$here/.naga"
-
-rm -rf "$here/build"
-mkdir -p "$work" "$out/watersort-bloody"
 cd "$root"
+rm -rf "$out"
+mkdir -p "$work" "$portdir" "$portdir/licenses" "$out/ports"
 
-# The shader from watersort_kit, as the SPIR-V that Vulkan loads.
-python3 -I - games/watersort_kit/shader.blood "$work/shader.wgsl" <<'EOF'
-import sys
-source = open(sys.argv[1]).read()
-open(sys.argv[2], "w").write(source.split('SHADER: str = r#"', 1)[1].split('"#', 1)[0])
-EOF
-"$naga" "$work/shader.wgsl" "$work/shader.spv"
-python3 -I - "$work/shader.spv" "$work/shader_spv.h" <<'EOF'
-import struct, sys
-data = open(sys.argv[1], "rb").read()
-words = ",".join(f"0x{word:08x}" for (word,) in struct.iter_unpack("<I", data))
-open(sys.argv[2], "w").write(f"static const uint32_t shader_spv[] = {{{words}}};\n")
-EOF
+# The GLES shader source, as a C header for host.c.
+python3 - "$here/csrc/shader.vert" "$here/csrc/shader.frag" "$work/shader_gles.h" <<'PY'
+import json, sys
+vert = open(sys.argv[1]).read()
+frag = open(sys.argv[2]).read()
+with open(sys.argv[3], "w") as out:
+    out.write("static const char VERTEX_SHADER[] = " + json.dumps(vert) + ";\n")
+    out.write("static const char FRAGMENT_SHADER[] = " + json.dumps(frag) + ";\n")
+PY
 
-# The sounds as they are, and the font atlas baked here, so that the handheld
-# needs no FreeType.
-cp games/watersort/assets/*.wav games/watersort/assets/CREDITS.md games/watersort/assets/fonts/OFL.txt \
-	"$out/watersort-bloody/"
-cp "$here/cover.png" "$out/watersort-bloody/"
-BLOOD_CC="$root/tools/cc.sh" "$blood" run watersort.main --release -- --assets games/watersort/assets \
-	--bake-fonts "$out/watersort-bloody/fonts.bin"
+# Sounds and the baked font atlas; only the atlas needs the desktop build
+# because the handheld has no FreeType.
+cp games/watersort/assets/*.wav "$portdir/"
+BLOOD_CC="$root/tools/cc.sh" "$blood" run watersort.main --release \
+	-- --assets games/watersort/assets --bake-fonts "$portdir/fonts.bin"
 
-# The Cortex-A35 is plain Armv8.0.
+echo "Building Water Sort for aarch64..."
 BLOOD_CC="$here/cc.sh" BLOOD_CPU=generic "$blood" build watersort_r36s.main --release \
-	--target aarch64-unknown-linux-gnu -o "$out/watersort-bloody/watersort"
-cp "$here/WaterSortRemake.sh" "$out/"
-chmod +x "$out/WaterSortRemake.sh" "$out/watersort-bloody/watersort"
-ls -l "$out/watersort-bloody/watersort"
+	--target aarch64-unknown-linux-gnu -o "$portdir/watersort.aarch64"
+
+# The Cortex-A35 is plain Armv8.0, and the sysroot's oldest firmware target is
+# ArkOS with glibc 2.30. Refuse to ship anything newer.
+need=$(objdump -T "$portdir/watersort.aarch64" | grep -o "GLIBC_[0-9.]*" |
+	cut -d_ -f2 | sort -V | tail -1)
+echo "highest GLIBC required: $need"
+if [[ $(printf '%s\n2.28\n' "$need" | sort -V | tail -1) != 2.28 ]]; then
+	echo "error: binary needs glibc $need, newer than the 2.28 baseline" >&2
+	exit 1
+fi
+
+# Package metadata and launch script. The repository-style folder keeps the
+# metadata beside the script; the release zip moves it into the game folder,
+# as PortMaster's release builder does.
+cp "$here/Water Sort.sh" "$here/port.json" "$here/gameinfo.xml" "$here/README.md" \
+	"$here/screenshot.jpg" "$here/cover.png" "$pkg/"
+cp "$root/LICENSE" "$portdir/licenses/LICENSE.watersort.txt"
+cp "$here/../watersort/assets/fonts/OFL.txt" "$portdir/licenses/LICENSE.fredoka.txt"
+cp "$here/../watersort/assets/CREDITS.md" "$portdir/licenses/CREDITS.assets.md"
+chmod 755 "$portdir/watersort.aarch64"
+
+# Copyable tree and release zip layout: launch script at the root, game folder
+# with its metadata inside.
+cp "$here/Water Sort.sh" "$out/ports/"
+chmod 755 "$out/ports/Water Sort.sh"
+cp -a "$portdir" "$out/ports/watersort"
+cp "$here/port.json" "$here/gameinfo.xml" "$here/screenshot.jpg" "$here/cover.png" \
+	"$out/ports/watersort/"
+cp "$here/README.md" "$out/ports/watersort/watersort.md"
+python3 - "$out/ports" "$out/watersort.zip" <<'PY'
+import os, sys, zipfile
+root, dest = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as z:
+    for folder, _, files in os.walk(root):
+        for name in sorted(files):
+            path = os.path.join(folder, name)
+            z.write(path, os.path.relpath(path, root))
+PY
+ls -lh "$portdir/watersort.aarch64" "$out/watersort.zip"
 
 if [[ $# -gt 0 ]]; then
-	ssh "$1" 'mkdir -p /roms/ports/watersort-bloody'
-	# The save file stays, since nothing here is called save.txt.
-	scp -q "$out"/watersort-bloody/* "$1:/roms/ports/watersort-bloody/"
-	scp -q "$out/WaterSortRemake.sh" "$1:/roms/ports/"
-	# Add this port to the menu's list, keeping the other entries.
-	ssh "$1" python3 - <<'PY'
+	host=$1
+	tar -C "$out/ports" --exclude=watersort/save.txt --exclude=watersort/log.txt -cf - . |
+		ssh "$host" 'mkdir -p /roms/ports && tar -C /roms/ports --no-same-owner --no-same-permissions -xf - && sync'
+	ssh "$host" python3 - <<'PY'
 from pathlib import Path
 
 path = Path("/roms/ports/gamelist.xml")
 entry = (
-    "<game><path>./WaterSortRemake.sh</path><name>Water Sort Remake</name>"
-    "<image>./watersort-bloody/cover.png</image></game>"
+    "<game><path>./Water Sort.sh</path><name>Water Sort</name>"
+    "<image>./watersort/cover.png</image></game>"
 )
 text = path.read_text() if path.exists() else '<?xml version="1.0" encoding="utf-8"?>\n<gameList></gameList>\n'
-found = text.find("<path>./WaterSortRemake.sh</path>")
+found = text.find("<path>./Water Sort.sh</path>")
 if found >= 0:
     start = text.rfind("<game>", 0, found)
     end = text.index("</game>", found) + len("</game>")
@@ -114,5 +190,5 @@ else:
     text = text.replace("</gameList>", entry + "</gameList>")
 path.write_text(text)
 PY
-	echo "Copied to $1. Launch WaterSortRemake from the Ports menu."
+	echo "Copied to $host. Launch Water Sort from the Ports menu."
 fi

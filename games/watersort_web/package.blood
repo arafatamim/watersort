@@ -1,0 +1,33 @@
+Package {
+	name: "watersort_web"
+	deps: [
+		Dep { name: "input" }
+		Dep { name: "audio_api" }
+		Dep { name: "gpu_api" }
+		Dep { name: "platform_wasm", allow_ffi: true }
+		Dep { name: "watersort_kit" }
+		Dep { name: "watersort_sim" }
+	]
+	ffi: Ffi {
+		symbols: [
+			"ws_wasm_init",
+			"ws_wasm_scratch_ptr",
+			"ws_wasm_load_save",
+			"ws_wasm_load_fonts",
+			"ws_wasm_add_wav",
+			"ws_wasm_finish_audio",
+			"ws_wasm_step_frame",
+			"ws_wasm_cmd_ptr",
+			"ws_wasm_cmd_len",
+			"ws_wasm_audio_ptr",
+			"ws_wasm_audio_len",
+			"ws_wasm_save_ptr",
+			"ws_wasm_save_len",
+			"ws_wasm_save_ack",
+			"ws_wasm_set_hid",
+			"ws_wasm_set_pointer",
+			"ws_wasm_set_pad",
+			"ws_wasm_set_canvas",
+		]
+	}
+}

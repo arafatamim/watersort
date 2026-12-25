@@ -520,8 +520,14 @@ priv fn levels(mut c: watersort_sim.Canvas, g: watersort_sim.Game) {
 	let middle = watersort_sim.design_size(g.tall).x * 0.5
 	c.text("Choose a level", at(middle, 74.0), 46.0, INK)
 
-	let pill: f32 = if g.tall { 80.0 } else { 68.0 }
-	c.fill(watersort_sim.rect(middle - 218.0, if g.tall { 130.0 } else { 132.0 }, 436.0, pill), pill * 0.5, 0x00000045)
+	let .Some(easy_tab) = watersort_sim.placed_rect(g, .Tab { difficulty: .Easy }) else { return }
+	let .Some(hard_tab) = watersort_sim.placed_rect(g, .Tab { difficulty: .Hard }) else { return }
+	let pad: f32 = if g.tall { 8.0 } else { 6.0 }
+	let bar_h = easy_tab.h + pad * 2.0
+	c.fill(
+		watersort_sim.rect(easy_tab.x - pad, easy_tab.y - pad, hard_tab.x + hard_tab.w - easy_tab.x + pad * 2.0, bar_h),
+		bar_h * 0.5, 0x00000045,
+	)
 	for difficulty in [watersort_sim.Difficulty.Easy, watersort_sim.Difficulty.Medium, watersort_sim.Difficulty.Hard] {
 		let widget: watersort_sim.Widget = .Tab { difficulty }
 		let .Some(r) = watersort_sim.placed_rect(g, widget) else { continue }

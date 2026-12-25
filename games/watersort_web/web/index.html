@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Water Sort</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    background: #06101e;
+    color: #eef8ff;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    overflow: hidden;
+  }
+  #stage {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    background: #06101e;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    outline: none;
+  }
+  #status {
+    position: absolute;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    max-width: calc(100% - 32px);
+    padding: 8px 16px;
+    border-radius: 999px;
+    background: #030912cc;
+    border: 1px solid #ffffff1a;
+    color: #93b8ce;
+    font-size: 13px;
+    text-align: center;
+    pointer-events: none;
+    transition: opacity .2s ease;
+  }
+  #status.hidden { opacity: 0; }
+  #status.error {
+    color: #ffd0d6;
+    background: #2a1018e6;
+    border-color: #ff798b55;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="1280" height="800" aria-label="Water Sort"></canvas>
+  <p id="status" role="status">Loading…</p>
+</div>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

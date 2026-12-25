@@ -1,0 +1,435 @@
+namespace watersort_web;
+
+// Browser host for Water Sort. Blood runs the same simulation and encoder as the
+// desktop build; the JS page drains the WebGPU and WebAudio command buffers via
+// `platform_wasm`'s web helpers.
+
+priv const TICK_NS: u64 = 8_333_333
+priv const DT: f32 = 1.0 / 120.0
+
+pub struct watersort_web.WebApp {
+	pub g: watersort_sim.Game
+	pub mixer: watersort_kit.Mixer
+	pub gpu_box: u64
+	pub audio_box: u64
+	pub format_code: u32
+	pub ready: bool
+	pub advances: Vec<f32>
+	pub scratch: Vec<u8>
+	pub save_dirty: bool
+	pub owed: u64
+	pub bytes: std.bytes.Bytes
+	pub pipeline: gpu_api.HandleParts
+	pub vbuf: gpu_api.HandleParts
+	pub bind: gpu_api.HandleParts
+	pub copy: gpu_api.HandleParts
+	pub backdrop: gpu_api.TargetRef
+}
+
+priv fn empty_handle() -> gpu_api.HandleParts {
+	gpu_api.HandleParts { raw: 0u64, issuer: 0u64, device_gen: 0u64 }
+}
+
+
+priv fn drop_shader(move s: gpu_api.Shader) { let _ = gpu_api.take_shader(move s) }
+priv fn drop_pipeline(move p: gpu_api.Pipeline) { let _ = gpu_api.take_pipeline(move p) }
+priv fn drop_buffer(move b: gpu_api.Buffer) { let _ = gpu_api.take_buffer(move b) }
+priv fn drop_texture(move t: gpu_api.Texture) { let _ = gpu_api.take_texture(move t) }
+priv fn drop_bind_group(move g: gpu_api.BindGroup) { let _ = gpu_api.take_bind_group(move g) }
+
+priv fn format_for(code: u32) -> gpu_api.TextureFormat {
+	if code == 0u32 { .Rgba8Unorm } else { .Bgra8Unorm }
+}
+
+priv fn key_actions(keys: input.HidKeys) -> u64 {
+	let bits: u64 = 0
+	let map: [(u8, u64); 18] = [
+		(80, watersort_sim.LEFT), (79, watersort_sim.RIGHT),
+		(82, watersort_sim.UP), (81, watersort_sim.DOWN),
+		(4, watersort_sim.KEY_A), (7, watersort_sim.KEY_D),
+		(26, watersort_sim.KEY_W), (22, watersort_sim.KEY_S),
+		(44, watersort_sim.SPACE), (40, watersort_sim.ENTER),
+		(41, watersort_sim.ESCAPE), (19, watersort_sim.KEY_P),
+		(29, watersort_sim.KEY_Z), (24, watersort_sim.KEY_U),
+		(27, watersort_sim.KEY_X), (42, watersort_sim.BACKSPACE),
+		(21, watersort_sim.KEY_R), (28, watersort_sim.KEY_Y)
+	]
+	for i in 0..18u64 {
+		let (code, action) = map[i]
+		if keys.is_set(code) { bits |= 1u64 << action }
+	}
+	bits
+}
+
+priv fn pad_actions(pad: input.GamepadState) -> u64 {
+	let bits: u64 = 0
+	let map: [(u32, u64); 12] = [
+		(input.PAD_DPAD_LEFT, watersort_sim.PAD_LEFT), (input.PAD_DPAD_RIGHT, watersort_sim.PAD_RIGHT),
+		(input.PAD_DPAD_UP, watersort_sim.PAD_UP), (input.PAD_DPAD_DOWN, watersort_sim.PAD_DOWN),
+		(input.PAD_SOUTH, watersort_sim.PAD_SOUTH), (input.PAD_EAST, watersort_sim.PAD_EAST),
+		(input.PAD_WEST, watersort_sim.PAD_WEST), (input.PAD_NORTH, watersort_sim.PAD_NORTH),
+		(input.PAD_LB, watersort_sim.PAD_LB), (input.PAD_RB, watersort_sim.PAD_RB),
+		(input.PAD_START, watersort_sim.PAD_START), (input.PAD_SELECT, watersort_sim.PAD_SELECT)
+	]
+	for i in 0..12u64 {
+		let (button, action) = map[i]
+		if pad.has_button(button) { bits |= 1u64 << action }
+	}
+	bits
+}
+
+priv fn read_frame(v: watersort_kit.Viewport) -> input.InputFrame needs { platform_wasm.WasmBridgeC } {
+	let frame = input.InputFrame.empty(0)
+	let keys = platform_wasm.read_hid_keys()
+	let pad = platform_wasm.read_gamepad(0u32)
+	frame.action_bits = key_actions(keys) | pad_actions(pad)
+	frame.axis_x = if pad.connected { pad.lx } else { 0.0 }
+	frame.axis_y = if pad.connected { -pad.ly } else { 0.0 }
+	let ptr = platform_wasm.read_pointer()
+	frame.pointer_x = (ptr.x - v.ox) / v.scale
+	frame.pointer_y = (ptr.y - v.oy) / v.scale
+	frame.pointer_buttons = (ptr.buttons & 255u32).to_u8()
+	frame
+}
+
+priv fn store_save(mut app: watersort_web.WebApp) {
+	let text = app.g.save.encode()
+	app.scratch = std.bytes.of_str(text)
+	app.save_dirty = true
+}
+
+@export("ws_wasm_init")
+pub fn watersort_web.init(format_code: u32) -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		if platform_wasm.slot_get() != 0u64 { return 1u32 }
+		let g = watersort_sim.new_game()
+		let mixer = watersort_kit.new_mixer()
+		let gpu_box = gpu_api.wasm_state_new_unified()
+		gpu_api.wasm_state_begin_frame(gpu_box)
+		let audio_box = audio_api.wasm_audio_state_new()
+		audio_api.wasm_audio_state_begin_frame(audio_box)
+		let backdrop = gpu_api.target_ref_from_parts(watersort_web.empty_handle())
+		let app = watersort_web.WebApp {
+			g: move g,
+			mixer: move mixer,
+			gpu_box: gpu_box,
+			audio_box: audio_box,
+			format_code: format_code,
+			ready: false,
+			advances: [],
+			scratch: [],
+			save_dirty: false,
+			owed: 0u64,
+			bytes: std.bytes.Bytes.with_capacity(1_000_000u64),
+			pipeline: watersort_web.empty_handle(),
+			vbuf: watersort_web.empty_handle(),
+			bind: watersort_web.empty_handle(),
+			copy: watersort_web.empty_handle(),
+			backdrop: backdrop,
+		}
+		let app_box = std.hot.box_new<watersort_web.WebApp>(move app)
+		platform_wasm.slot_set(app_box)
+		1u32
+	}
+}
+
+@export("ws_wasm_scratch_ptr")
+pub fn watersort_web.scratch_ptr(len: u32) -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 || len == 0u32 { return 0u32 }
+		std.hot.with_box_mut<watersort_web.WebApp, u32>(app_box) { mut app =>
+			app.scratch = Vec.with_capacity<u8>(len.to_u64())
+			for _ in 0..len { app.scratch.push(0u8) }
+			platform_wasm.WasmBridgeC.slice_ptr(app.scratch.view_of())
+		}
+	}
+}
+
+@export("ws_wasm_load_save")
+pub fn watersort_web.load_save() -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 { return 0u32 }
+		std.hot.with_box_mut<watersort_web.WebApp, u32>(app_box) { mut app =>
+			let data = app.scratch.clone()
+			let text = try { std.text.from_utf8(data)? } catch {
+				std.Malformed { .. } => { return 0u32 }
+			}
+			app.g.save = watersort_sim.Save.decode(text)
+			1u32
+		}
+	}
+}
+
+@export("ws_wasm_load_fonts")
+pub fn watersort_web.load_fonts() -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 { return 0u32 }
+		std.hot.with_box_mut<watersort_web.WebApp, u32>(app_box) { mut app =>
+			let data = app.scratch.clone()
+			let .Some(fonts) = watersort_kit.unpack_fonts(data) else { return 0u32 }
+			app.advances = fonts.metrics.advances.clone()
+			gpu_api.wasm_state_begin_frame(app.gpu_box)
+			let format = watersort_web.format_for(app.format_code)
+			let ok = provide { gpu_api.Gpu.Wasm(app.gpu_box) } {
+				try {
+					let shader = gpu_api.Gpu.compile_shader(.Wgsl, watersort_kit.SHADER)?
+					errdefer watersort_web.drop_shader(move shader)
+					let pipeline = watersort_kit.create_pipeline(shader, format)?
+					errdefer watersort_web.drop_pipeline(move pipeline)
+					let vbuf = gpu_api.Gpu.create_buffer(gpu_api.BufferDesc {
+						size: watersort_kit.VBUF_SIZE, usage: gpu_api.BUF_VERTEX | gpu_api.BUF_COPY_DST,
+					})?
+					errdefer watersort_web.drop_buffer(move vbuf)
+					let atlas = watersort_kit.create_atlas(fonts.rgba)?
+					errdefer watersort_web.drop_texture(move atlas)
+					let bind = watersort_kit.bind_texture(atlas)
+					errdefer watersort_web.drop_bind_group(move bind)
+					let backdrop = watersort_kit.create_backdrop(format)?
+					errdefer watersort_web.drop_texture(move backdrop)
+					let copy = watersort_kit.bind_texture(backdrop)
+					errdefer watersort_web.drop_bind_group(move copy)
+					app.pipeline = gpu_api.take_pipeline(move pipeline)
+					app.vbuf = gpu_api.take_buffer(move vbuf)
+					app.bind = gpu_api.take_bind_group(move bind)
+					app.copy = gpu_api.take_bind_group(move copy)
+					app.backdrop = backdrop.target()
+					let _ = gpu_api.take_shader(move shader)
+					let _ = gpu_api.take_texture(move atlas)
+					let _ = gpu_api.take_texture(move backdrop)
+					app.ready = true
+					true
+				} catch {
+					gpu_api.Error.InvalidHandle => false,
+					gpu_api.Error.BadState => false,
+					gpu_api.Error.SwapchainOutdated => false,
+					gpu_api.Error.DeviceError(_) => false,
+				}
+			}
+			if ok { 1u32 } else { 0u32 }
+		}
+	}
+}
+
+@export("ws_wasm_add_wav")
+pub fn watersort_web.add_wav(_index: u32) -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 { return 0u32 }
+		std.hot.with_box_mut<watersort_web.WebApp, u32>(app_box) { mut app =>
+			let ok = provide { audio_api.Audio.Wasm(app.audio_box) } {
+				watersort_kit.add_effect(mut app.mixer, app.scratch.view_of())
+			}
+			if ok { 1u32 } else { 0u32 }
+		}
+	}
+}
+
+@export("ws_wasm_finish_audio")
+pub fn watersort_web.finish_audio() -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 { return 0u32 }
+		std.hot.with_box_mut<watersort_web.WebApp, u32>(app_box) { mut app =>
+			provide { audio_api.Audio.Wasm(app.audio_box) } {
+				watersort_kit.add_music(mut app.mixer)
+			}
+			1u32
+		}
+	}
+}
+
+priv fn render(app: watersort_web.WebApp, width: u32, height: u32, vertices: u32) -> bool {
+	let format = watersort_web.format_for(app.format_code)
+	provide { gpu_api.Gpu.Wasm(app.gpu_box) } {
+		let configured = try {
+			gpu_api.Gpu.configure_swapchain(gpu_api.SwapchainDesc {
+				width: width, height: height, format: format, vsync: true,
+			})?
+			true
+		} catch {
+			gpu_api.Error.InvalidHandle => false,
+			gpu_api.Error.BadState => false,
+			gpu_api.Error.SwapchainOutdated => false,
+			gpu_api.Error.DeviceError(_) => false,
+		}
+		if !configured { return false }
+		let surface = try { gpu_api.Gpu.acquire_swapchain_texture()? } catch {
+			gpu_api.Error.InvalidHandle => { return false }
+			gpu_api.Error.BadState => { return false }
+			gpu_api.Error.SwapchainOutdated => { return false }
+			gpu_api.Error.DeviceError(_) => { return false }
+		}
+		defer gpu_api.Gpu.present_swapchain_texture(move surface)
+		let pipeline = gpu_api.make_pipeline(app.pipeline.raw, app.pipeline.issuer, app.pipeline.device_gen)
+		let vbuf = gpu_api.make_buffer(app.vbuf.raw, app.vbuf.issuer, app.vbuf.device_gen)
+		let bind = gpu_api.make_bind_group(app.bind.raw, app.bind.issuer, app.bind.device_gen)
+		let copy = gpu_api.make_bind_group(app.copy.raw, app.copy.issuer, app.copy.device_gen)
+		let drawn = try {
+			watersort_kit.draw(
+				pipeline, mut vbuf, bind, app.backdrop, copy, surface.target(), app.bytes, vertices,
+			)?
+			true
+		} catch {
+			gpu_api.Error.InvalidHandle => false,
+			gpu_api.Error.BadState => false,
+			gpu_api.Error.SwapchainOutdated => false,
+			gpu_api.Error.DeviceError(_) => false,
+		}
+		let _ = gpu_api.take_pipeline(move pipeline)
+		let _ = gpu_api.take_buffer(move vbuf)
+		let _ = gpu_api.take_bind_group(move bind)
+		let _ = gpu_api.take_bind_group(move copy)
+		drawn
+	}
+}
+
+@export("ws_wasm_step_frame")
+pub fn watersort_web.step_frame(dt_sec: f32) -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 { return 0u32 }
+		std.hot.with_box_mut<watersort_web.WebApp, u32>(app_box) { mut app =>
+			if !app.ready { return 0u32 }
+			let width = platform_wasm.canvas_width()
+			let height = platform_wasm.canvas_height()
+			if width == 0u32 || height == 0u32 { return 0u32 }
+			let v = watersort_kit.viewport(width, height)
+			watersort_sim.set_tall(mut app.g, v.tall)
+			let frame = watersort_web.read_frame(v)
+
+			audio_api.wasm_audio_state_begin_frame(app.audio_box)
+			let add = (std.f32.min(std.f32.max(dt_sec, 0.0f32), 0.1f32) * 1_000_000_000.0f32).to_u64()
+			app.owed = std.num.min(app.owed + add, 100_000_000u64)
+			while app.owed >= watersort_web.TICK_NS && !app.g.quit {
+				watersort_sim.step(mut app.g, frame, watersort_web.DT)
+				provide { audio_api.Audio.Wasm(app.audio_box) } {
+					watersort_kit.play_cues(mut app.mixer, mut app.g)
+				}
+				app.owed -= watersort_web.TICK_NS
+			}
+			if app.g.dirty {
+				watersort_web.store_save(mut app)
+				app.g.dirty = false
+			}
+
+			gpu_api.wasm_state_begin_frame(app.gpu_box)
+			let canvas = watersort_sim.Canvas.new(
+				watersort_sim.Metrics { advances: app.advances.clone() }, watersort_kit.view_rect(v),
+			)
+			watersort_sim.paint(app.g, mut canvas)
+			let vertices = watersort_kit.encode(canvas.prims, v, mut app.bytes)
+			if watersort_web.render(app, width, height, vertices) { 1u32 } else { 0u32 }
+		}
+	}
+}
+
+@export("ws_wasm_cmd_ptr")
+pub fn watersort_web.cmd_ptr() -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 { return 0u32 }
+		let gbox = std.hot.with_box<watersort_web.WebApp, u64>(app_box) { app => app.gpu_box }
+		platform_wasm.gpu_cmd_ptr(gbox)
+	}
+}
+
+@export("ws_wasm_cmd_len")
+pub fn watersort_web.cmd_len() -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 { return 0u32 }
+		let gbox = std.hot.with_box<watersort_web.WebApp, u64>(app_box) { app => app.gpu_box }
+		platform_wasm.gpu_cmd_len(gbox)
+	}
+}
+
+@export("ws_wasm_audio_ptr")
+pub fn watersort_web.audio_ptr() -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 { return 0u32 }
+		let abox = std.hot.with_box<watersort_web.WebApp, u64>(app_box) { app => app.audio_box }
+		platform_wasm.audio_event_ptr(abox)
+	}
+}
+
+@export("ws_wasm_audio_len")
+pub fn watersort_web.audio_len() -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 { return 0u32 }
+		let abox = std.hot.with_box<watersort_web.WebApp, u64>(app_box) { app => app.audio_box }
+		platform_wasm.audio_event_len(abox)
+	}
+}
+
+@export("ws_wasm_save_ptr")
+pub fn watersort_web.save_ptr() -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 { return 0u32 }
+		std.hot.with_box<watersort_web.WebApp, u32>(app_box) { app =>
+			if !app.save_dirty { return 0u32 }
+			platform_wasm.WasmBridgeC.slice_ptr(app.scratch.view_of())
+		}
+	}
+}
+
+@export("ws_wasm_save_len")
+pub fn watersort_web.save_len() -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 { return 0u32 }
+		std.hot.with_box<watersort_web.WebApp, u32>(app_box) { app =>
+			if app.save_dirty { app.scratch.len().to_u32() } else { 0u32 }
+		}
+	}
+}
+
+@export("ws_wasm_save_ack")
+pub fn watersort_web.save_ack() -> u32 {
+	provide { platform_wasm.WasmBridgeC } {
+		let app_box = platform_wasm.slot_get()
+		if app_box == 0u64 { return 0u32 }
+		std.hot.with_box_mut<watersort_web.WebApp, u32>(app_box) { mut app =>
+			app.save_dirty = false
+			app.scratch.clear()
+			1u32
+		}
+	}
+}
+
+@export("ws_wasm_set_hid")
+pub fn watersort_web.set_hid(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) {
+	provide { platform_wasm.WasmBridgeC } {
+		let words: [u32; 8] = [a0, a1, a2, a3, a4, a5, a6, a7]
+		for i in 0..8u64 { platform_wasm.WasmBridgeC.hid_set_u32(i.to_u32(), words[i]) }
+	}
+}
+
+@export("ws_wasm_set_pointer")
+pub fn watersort_web.set_pointer(x: f32, y: f32, buttons: u32, wheel: f32) {
+	provide { platform_wasm.WasmBridgeC } {
+		platform_wasm.WasmBridgeC.pointer_set(x, y, buttons, wheel)
+	}
+}
+
+@export("ws_wasm_set_pad")
+pub fn watersort_web.set_pad(
+	slot: u32, connected: u32, buttons: u32,
+	lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32,
+) {
+	provide { platform_wasm.WasmBridgeC } {
+		platform_wasm.WasmBridgeC.pad_set(slot, connected, buttons, lx, ly, rx, ry, lt, rt)
+	}
+}
+
+@export("ws_wasm_set_canvas")
+pub fn watersort_web.set_canvas(width: u32, height: u32, dpr: f32) {
+	provide { platform_wasm.WasmBridgeC } {
+		platform_wasm.write_canvas(width, height, dpr)
+	}
+}

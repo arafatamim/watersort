@@ -1,8 +1,8 @@
 # Water Sort
 
 A water sorting puzzle written in [Blood](https://github.com/anomalyco/blood),
-with 100 Easy, 100 Medium and 100 Hard levels. It runs on Linux, Android phones
-and TVs, and the R36S handheld.
+with 100 Easy, 100 Medium and 100 Hard levels. It runs on Linux desktops,
+Android phones and TVs, and the R36S handheld.
 
 ![Title screen](docs/title.png)
 
@@ -16,13 +16,15 @@ covered by this repository's license.
 It builds a list of shapes each frame and never touches the GPU.
 `games/watersort_kit` holds the renderer, sound mixer and save file. Its
 `shader.blood` draws every shape, including the glass, the liquid and the text.
-`games/watersort` is the desktop window and input. For phones and TVs, see
+`games/watersort` is the desktop window and input. `games/watersort_web` is the
+browser host, compiled to WebAssembly with WebGPU rendering and WebAudio sound.
+For phones and TVs, see
 [`games/watersort_android`](games/watersort_android/README.md); for the R36S handheld,
 [`games/watersort_r36s`](games/watersort_r36s/README.md).
 
 ## Setup (Linux)
 
-You need Blood 0.0.22, Clang 16+ and FreeType.
+You need Blood 0.0.22, Clang 16+ with lld, FreeType, curl, bsdtar and Python 3.
 
     git clone --recurse-submodules https://github.com/arafatamim/watersort
     cd watersort
@@ -34,8 +36,39 @@ unpack it, and set this in every shell that builds or tests:
     unzip wgpu-linux-x86_64-release.zip -d .wgpu
     export BLOOD_CC=$PWD/tools/cc.sh
 
-The Android and R36S build scripts need the same `.wgpu` folder, because they
-bake the font atlas with the desktop build.
+The Android, R36S and desktop release build scripts need the same `.wgpu`
+folder, because they bake the font atlas with the desktop build.
+
+## Linux release builds
+
+Both public Linux builds cross-compile with Blood against old Debian sysroots
+so they run on supported handhelds and desktops:
+
+    # portable x86-64 desktop build (glibc <= 2.31)
+    games/watersort/build.sh
+
+    # PortMaster-ready aarch64 build for the R36S and similar handhelds
+    games/watersort_r36s/build.sh
+
+    # WebGPU/WebAudio browser build (WASM)
+    games/watersort_web/build.sh
+
+The desktop script points clang and lld at a Debian 11 amd64 sysroot and writes
+`games/watersort/build/watersort-linux-x64/` and
+`watersort-linux-x64.tar.gz` (binary, `assets/`, license). The R36S script
+writes a PortMaster port folder and zip under `games/watersort_r36s/build/`,
+built against a Debian Buster arm64 sysroot (glibc <= 2.28), using SDL2 and
+OpenGL ES 3.0 instead of Vulkan. Both sysroots are downloaded automatically on
+the first build.
+
+The web script writes `games/watersort_web/build/web/` and
+`watersort-web.zip`. Serve it over HTTP (for example
+`python3 -m http.server 8080 --directory games/watersort_web/build/web`) and
+open `http://localhost:8080/` in a WebGPU-capable browser. See
+[`games/watersort_r36s/README.md`](games/watersort_r36s/README.md) for
+PortMaster packaging and deployment and
+[`games/watersort_web/README.md`](games/watersort_web/README.md) for the web
+build details.
 
 ## Run
 
