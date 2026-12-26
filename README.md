@@ -71,6 +71,29 @@ PortMaster packaging and deployment and
 [`games/watersort_web/README.md`](games/watersort_web/README.md) for the web
 build details.
 
+## Install on a handheld (EmulationStation / PortMaster)
+
+The `watersort.zip` release asset is the PortMaster package. It needs
+PortMaster with gptokeyb2; update PortMaster if the controls do not respond.
+
+If Water Sort appears in PortMaster's Ports Manager, install it from the Ports
+menu. Otherwise install the release zip by hand:
+
+1. Unzip `watersort.zip` into the handheld's Ports folder, usually
+   `/roms/ports` (or `/roms2/ports` on some dual-SD setups). Keep
+   `Water Sort.sh` at the top and the `watersort/` folder beside it.
+2. Make the launch script executable:
+
+       chmod +x "/roms/ports/Water Sort.sh"
+
+3. Restart EmulationStation, or reload its game list. Water Sort appears under
+   Ports. To show its description and screenshot in EmulationStation, add the
+   `<game>` entry from `watersort/gameinfo.xml` to `/roms/ports/gamelist.xml`.
+
+From source, `games/watersort_r36s/build.sh user@host` builds the same port,
+copies it to `/roms/ports` on the handheld and adds the EmulationStation entry
+over SSH.
+
 ## Run
 
 From the repository root:
