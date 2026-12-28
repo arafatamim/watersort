@@ -11,13 +11,13 @@ priv fn poll_at(x: f32, y: f32, width: u32, height: u32) -> platform_native.Poll
 test "window pointer maps to design coordinates, margins included" {
 	let pad = input.GamepadState.disconnected()
 
-	let corner = to_frame(poll_at(-1.0, 1.0, 1280, 800), pad, watersort_kit.viewport(1280, 800))
+	let corner = to_frame(poll_at(0.0, 0.0, 1280, 800), pad, watersort_kit.viewport(1280, 800))
 	assert std.f32.abs(corner.pointer_x) < 0.01
 	assert std.f32.abs(corner.pointer_y) < 0.01
 	assert corner.pointer_buttons == watersort_sim.MOUSE
 
 	// 1600x800 has 160 px margins left and right.
-	let wide = to_frame(poll_at(-0.8, 0.0, 1600, 800), pad, watersort_kit.viewport(1600, 800))
+	let wide = to_frame(poll_at(160.0, 400.0, 1600, 800), pad, watersort_kit.viewport(1600, 800))
 	assert std.f32.abs(wide.pointer_x) < 0.01
 	assert std.f32.abs(wide.pointer_y - 400.0) < 0.01
 	assert std.f32.abs(watersort_kit.view_rect(watersort_kit.viewport(1600, 800)).x + 160.0) < 0.01
@@ -38,7 +38,7 @@ test "keys, gamepad buttons and the stick reach their actions" {
 }
 
 test "fonts load into one atlas and shapes encode to six vertices each" {
-	provide { std.sys.Host, platform_native.FontShim } {
+	provide { std.sys.Host, watersort.FontShim } {
 		let found = load_fonts(asset_dir(""))
 		assert found is .Some
 		let .Some(fonts) = found else { return }

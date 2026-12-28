@@ -220,7 +220,7 @@ priv fn start() needs { watersort_mobile.Activity, gpu_native.NativeShim, audio_
 	// Mix only; `csrc/audio.c` pulls the samples into AAudio.
 	let audio = audio_native.device_init(false)
 	defer audio_native.device_shutdown(audio)
-	let dev = gpu_native.device_init(false)?
+	let dev = gpu_native.device_init_headless(false)?
 	defer gpu_native.device_shutdown(dev)
 	provide { audio_native.Audio.Native(audio) } {
 		let mixer = load_mixer()

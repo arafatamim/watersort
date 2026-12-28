@@ -133,7 +133,7 @@ PY
 fi
 
 # clang wrapper: cross-target the old sysroot and rewrite the absolute
-# FreeType include path that platform_native passes.
+# FreeType include path that the `watersort` package passes.
 mkdir -p "$work"
 cat >"$cc" <<EOF
 #!/usr/bin/env bash

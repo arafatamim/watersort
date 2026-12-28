@@ -16,6 +16,16 @@ Package {
 		Dep { name: "watersort_sim" }
 	]
 	ffi: Ffi {
-		symbols: ["bgn_*", "bpn_*", "ban_*"]
+		symbols: ["bgn_*", "bpn_*", "ban_*", "wsf_*"]
+		// FreeType is opened at run time; only its headers are needed here.
+		linux: Link {
+			c_sources: ["csrc/font_raster.c"]
+			c_flags: ["-std=c11", "-Wall", "-Wextra", "-I/usr/include/freetype2"]
+			libs: ["dl", "m"]
+		}
+		macos: Link {
+			c_sources: ["csrc/font_raster.c"]
+			c_flags: ["-std=c11", "-Wall", "-Wextra", "-I/opt/homebrew/include/freetype2"]
+		}
 	}
 }

@@ -26,7 +26,7 @@ The port uses gptokeyb2's virtual Xbox 360 pad, so update PortMaster if the cont
 ```bash
 git clone --recurse-submodules https://github.com/arafatamim/watersort
 cd watersort
-# Install Blood 0.0.22 and wgpu-native as described in README.md.
+# Install Blood 0.0.25 and wgpu-native as described in README.md.
 games/watersort_r36s/build.sh
 ```
 

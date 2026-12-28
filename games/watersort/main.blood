@@ -155,17 +155,15 @@ priv fn first_pad(pads: platform_native.GamepadManager) -> input.GamepadState ne
 	input.GamepadState.disconnected()
 }
 
-/// Turns the window's pointer (-1..1, y up) into design coordinates.
+/// Turns the window's pointer (pixels from the top left) into design coordinates.
 priv fn to_frame(poll: platform_native.PollResult, pad: input.GamepadState, v: watersort_kit.Viewport) -> input.InputFrame {
 	let frame = input.InputFrame.empty(0)
 	frame.action_bits = key_actions(poll.hid_keys) | pad_actions(pad)
 	frame.axis_x = if pad.connected { pad.lx } else { 0.0 }
 	// Linux sticks report down as positive.
 	frame.axis_y = if pad.connected { -pad.ly } else { 0.0 }
-	let px = (poll.frame.pointer_x + 1.0) * 0.5 * v.width.to_f32()
-	let py = (1.0 - poll.frame.pointer_y) * 0.5 * v.height.to_f32()
-	frame.pointer_x = (px - v.ox) / v.scale
-	frame.pointer_y = (py - v.oy) / v.scale
+	frame.pointer_x = (poll.frame.pointer_x - v.ox) / v.scale
+	frame.pointer_y = (poll.frame.pointer_y - v.oy) / v.scale
 	frame.pointer_buttons = poll.frame.pointer_buttons
 	frame
 }
@@ -268,7 +266,7 @@ priv fn screenshot(o: Options, fonts: watersort_kit.Fonts) -> u8
 {
 	let width: u32 = if o.portrait { 1080 } else if o.handheld { 640 } else { 1280 }
 	let height: u32 = if o.portrait { 2340 } else if o.handheld { 480 } else { 800 }
-	let dev = gpu_native.device_init(false)?
+	let dev = gpu_native.device_init_headless(false)?
 	defer gpu_native.device_shutdown(dev)
 	let g = scene_game(o.scene, o.at, o.portrait)
 	g.handheld = o.handheld
@@ -411,7 +409,7 @@ priv fn play(o: Options, fonts: watersort_kit.Fonts, mut mixer: watersort_kit.Mi
 	defer platform_native.close_window(win)
 	if o.fullscreen { platform_native.set_fullscreen(win, true) }
 
-	let dev = gpu_native.device_init(false)?
+	let dev = gpu_native.device_init_headless(false)?
 	defer gpu_native.device_shutdown(dev)
 	if !attach(dev, win.handle) {
 		std.sys.Stdio.eprintln("watersort: cannot create a window surface")
@@ -471,7 +469,7 @@ priv fn play(o: Options, fonts: watersort_kit.Fonts, mut mixer: watersort_kit.Mi
 
 priv fn run(o: Options) -> u8
 	needs {
-		gpu_native.NativeShim, platform_native.WindowShim, platform_native.GamepadShim, platform_native.FontShim,
+		gpu_native.NativeShim, platform_native.WindowShim, platform_native.GamepadShim, watersort.FontShim,
 		audio_native.AudioShim, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio
 	}
 	fails { gpu_api.Error, std.sys.IoError }
@@ -504,7 +502,7 @@ pub fn watersort.main() -> u8 {
 		}
 		provide {
 			gpu_native.NativeShim, platform_native.WindowShim, platform_native.GamepadShim,
-			platform_native.FontShim, audio_native.AudioShim
+			watersort.FontShim, audio_native.AudioShim
 		} {
 			try { run(options)? } catch {
 				_ => {

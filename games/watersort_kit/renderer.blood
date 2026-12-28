@@ -152,10 +152,10 @@ pub fn watersort_kit.create_pipeline(shader: gpu_api.Shader, format: gpu_api.Tex
 	gpu_api.Gpu.create_render_pipeline(
 		shader, "vs_main", "fs_main",
 		gpu_api.RenderPipelineDesc {
-			color_format: format,
-			vertex_layout: .Some(gpu_api.VertexLayoutDesc {
+			color_targets: [gpu_api.ColorTargetDesc { format, blend: .Alpha }],
+			vertex_buffers: [gpu_api.VertexBufferLayout {
 				stride: STRIDE,
-				attrs: [
+				attributes: [
 					attribute(0, 0, .Float32x2),
 					attribute(1, 8, .Float32x2),
 					attribute(2, 16, .Float32x2),
@@ -166,7 +166,7 @@ pub fn watersort_kit.create_pipeline(shader: gpu_api.Shader, format: gpu_api.Tex
 					attribute(7, 88, .Float32),
 					attribute(8, 92, .Float32)
 				],
-			}),
+			}],
 		},
 	)?
 }
@@ -220,14 +220,18 @@ pub fn watersort_kit.draw(
 	let clear = gpu_api.ClearColor { r: 0.02, g: 0.04, b: 0.09, a: 1.0 }
 
 	let encoder = gpu_api.Gpu.begin_encoder()
-	let small = gpu_api.Gpu.begin_render(move encoder, gpu_api.RenderPassDesc { color: backdrop, clear })
+	let small = gpu_api.Gpu.begin_render(move encoder, gpu_api.RenderPassDesc {
+		color_attachments: [gpu_api.RenderColorAttachment { target: backdrop, clear_color: clear }],
+	})
 	gpu_api.Gpu.set_render_pipeline(mut small, pipeline)
 	gpu_api.Gpu.set_render_bind_group(mut small, 0, bind)
 	gpu_api.Gpu.set_vertex_buffer(mut small, 0, vbuf, 0, bytes.len())
 	gpu_api.Gpu.draw(mut small, 6, 1, 0, 0)
 	let painted = gpu_api.Gpu.end_render(move small)
 
-	let pass = gpu_api.Gpu.begin_render(move painted, gpu_api.RenderPassDesc { color: target, clear })
+	let pass = gpu_api.Gpu.begin_render(move painted, gpu_api.RenderPassDesc {
+		color_attachments: [gpu_api.RenderColorAttachment { target, clear_color: clear }],
+	})
 	gpu_api.Gpu.set_render_pipeline(mut pass, pipeline)
 	gpu_api.Gpu.set_render_bind_group(mut pass, 0, copy)
 	gpu_api.Gpu.set_vertex_buffer(mut pass, 0, vbuf, 0, bytes.len())

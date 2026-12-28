@@ -2,7 +2,7 @@
 # Builds the browser (WebGPU + WebAudio) version of Water Sort into
 # games/watersort_web/build/web and packages it as watersort-web.zip.
 #
-# Needs Blood 0.0.22, clang (with wasm-ld), Python 3, curl, bsdtar and the
+# Needs Blood 0.0.25, clang (with wasm-ld), Python 3, curl, bsdtar and the
 # desktop build dependencies for baking fonts.bin (FreeType and wgpu-native in
 # .wgpu, as described in the root README).
 set -euo pipefail

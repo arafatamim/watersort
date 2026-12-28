@@ -3,17 +3,26 @@ namespace watersort;
 // Desktop-only work: rasterizing the TTFs and reading rendered pixels back.
 
 priv const SDF_SPREAD: u32 = 8
+/// One weight's atlas: 16x6 cells of 72x72 RGBA8.
+priv const ATLAS_BYTES: u64 = 1152 * 432 * 4
+
+pub extern service FontShim {
+	fn raster_sdf(path: [u8], pixel_size: u32, spread_px: u32, mut rgba: [u8], mut advances: [f32]) -> u32 = "wsf_raster_sdf"
+}
 
 /// Rasterizes both weights into one distance-field atlas, heavy above light.
-priv fn load_fonts(dir: str) -> Option<watersort_kit.Fonts> needs { platform_native.FontShim } {
-	let fonts = watersort_kit.Fonts { rgba: [], metrics: watersort_sim.Metrics { advances: [] } }
+priv fn load_fonts(dir: str) -> Option<watersort_kit.Fonts> needs { watersort.FontShim } {
+	let fonts = watersort_kit.Fonts { rgba: Vec.filled(ATLAS_BYTES * 2, 0u8), metrics: watersort_sim.Metrics { advances: Vec.filled(192, 0.0f32) } }
+	let at: u64 = 0
 	for name in ["fredoka-600.ttf", "fredoka-500.ttf"] {
 		let path = std.path.join(dir, "fonts/$name")
-		let .Some(data) = platform_native.load_ttf_font_sdf_atlas(path, watersort_sim.FONT_PX.to_u32(), SDF_SPREAD) else {
-			return .None
-		}
-		for byte in data.texture.rgba { fonts.rgba.push(byte) }
-		for advance in data.advances { fonts.metrics.advances.push(advance) }
+		let ok = watersort.FontShim.raster_sdf(
+			path, watersort_sim.FONT_PX.to_u32(), SDF_SPREAD,
+			mut fonts.rgba.items.slice_mut(at * ATLAS_BYTES, (at + 1) * ATLAS_BYTES),
+			mut fonts.metrics.advances.items.slice_mut(at * 96, (at + 1) * 96),
+		)
+		if ok == 0 { return .None }
+		at += 1
 	}
 	.Some(fonts)
 }

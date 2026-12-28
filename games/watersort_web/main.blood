@@ -85,10 +85,11 @@ priv fn read_frame(v: watersort_kit.Viewport) -> input.InputFrame needs { platfo
 	frame.action_bits = key_actions(keys) | pad_actions(pad)
 	frame.axis_x = if pad.connected { pad.lx } else { 0.0 }
 	frame.axis_y = if pad.connected { -pad.ly } else { 0.0 }
-	let ptr = platform_wasm.read_pointer()
-	frame.pointer_x = (ptr.x - v.ox) / v.scale
-	frame.pointer_y = (ptr.y - v.oy) / v.scale
-	frame.pointer_buttons = (ptr.buttons & 255u32).to_u8()
+	let bridge_x = platform_wasm.WasmBridgeC.pointer_x()
+	let bridge_y = platform_wasm.WasmBridgeC.pointer_y()
+	frame.pointer_x = (bridge_x - v.ox) / v.scale
+	frame.pointer_y = (bridge_y - v.oy) / v.scale
+	frame.pointer_buttons = (platform_wasm.WasmBridgeC.pointer_buttons() & 255u32).to_u8()
 	frame
 }
 
@@ -104,7 +105,7 @@ pub fn watersort_web.init(format_code: u32) -> u32 {
 		if platform_wasm.slot_get() != 0u64 { return 1u32 }
 		let g = watersort_sim.new_game()
 		let mixer = watersort_kit.new_mixer()
-		let gpu_box = gpu_api.wasm_state_new_unified()
+		let gpu_box = gpu_api.wasm_state_new()
 		gpu_api.wasm_state_begin_frame(gpu_box)
 		let audio_box = audio_api.wasm_audio_state_new()
 		audio_api.wasm_audio_state_begin_frame(audio_box)

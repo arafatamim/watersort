@@ -24,7 +24,7 @@ For phones and TVs, see
 
 ## Setup (Linux)
 
-You need Blood 0.0.22, Clang 16+ with lld, FreeType, curl, bsdtar and Python 3.
+You need Blood 0.0.25, Clang 16+ with lld, FreeType, curl, bsdtar and Python 3.
 
     git clone --recurse-submodules https://github.com/arafatamim/watersort
     cd watersort
